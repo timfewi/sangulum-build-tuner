@@ -20,7 +20,7 @@ propagates its exit status. [CLI tests](../src/main_tests.blood)
 exercise `main` with in-memory arguments and captured output.
 
 The [Linux builder](../bench/build_linux.py), tuning and optional shared
-builds use the same [M4 engine pin](../bench/engine.py). See
+builds use the same [engine pin](../bench/engine.py). See
 [engine integration](engine.md) for source verification, replay and the
 separate M3 benchmark. [TinyCC backend traces](engine.md#tinycc-backend-traces)
 require an explicit engine digest and backend. [Setup](../README.md#build-from-clean-clones)

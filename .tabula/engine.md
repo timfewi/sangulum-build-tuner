@@ -1,8 +1,8 @@
 # Engine integration
 
 `ENGINE_REVISION` in the [CLI client](../bench/engine.py) owns the supported
-M4 commit. Keep the [setup links](../README.md#build-from-clean-clones)
-and this [CLI reference](https://github.com/timfewi/sanguis-engine/blob/5b0e771d31a53952ea3382fe671799e7ce18bee9/docs/cli-v1.md)
+engine commit. Keep the [setup links](../README.md#build-from-clean-clones)
+and this [CLI reference](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/cli-v1.md)
 aligned with it. [Tuning](../bench/tune.py) records it as `engine_target`;
 the [M3 driver](../bench/measure_m3.py) records it as `reference`. These
 are targets, not provenance claims about an arbitrary executable.
@@ -78,7 +78,7 @@ are unknown. These are individual observations on a shared host. The
 ## Optional M3 measurement
 
 The [driver](../bench/measure_m3.py) uses the
-[published recipe](https://github.com/timfewi/sanguis-engine/blob/5b0e771d31a53952ea3382fe671799e7ce18bee9/docs/cli-v1.md#optional-shared-builds)
+[published recipe](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/cli-v1.md#optional-shared-builds)
 on committed [tiny](../fixtures/tiny/src/main.blood). Check the supplied
 engine digest throughout. Compare two observed executions with either a
 concurrent build and join or a cold build and hit. The parallel baseline
@@ -95,9 +95,12 @@ private.
 
 ## TinyCC backend traces
 
-The [opt-in driver](../bench/measure_tiny.py) takes the M4 executable and
+The [opt-in driver](../bench/measure_tiny.py) takes the engine executable and
 its expected digest explicitly. See [setup](../README.md#optional-tinycc-backend-traces)
-and the [M4 bundle contract](https://github.com/timfewi/sanguis-engine/blob/5b0e771d31a53952ea3382fe671799e7ce18bee9/docs/firecracker.md).
+and the [Firecracker bundle contract](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/firecracker.md).
+Only `directory` and `firecracker` execute workloads. Direct KVM diagnostics
+are experimental. New Firecracker preparations skip the absent keyboard
+controller probe; restored snapshots keep their original boot arguments.
 Check the executable before every CLI call. Require the clean declared Git
 root, commit and archive digest, fixed fixture bytes and reference compiler.
 Record bundle hashes and recheck inputs after cleanup. Use only a new private

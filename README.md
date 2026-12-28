@@ -4,7 +4,7 @@ A personal agent that tunes its own Blood build on one Linux machine. It
 tries worker counts on fresh directory forks and recommends a change only
 when three new comparisons agree. It never writes settings to your project.
 
-Supported engine (M4): [5b0e771d31a53952ea3382fe671799e7ce18bee9](https://github.com/timfewi/sanguis-engine/tree/5b0e771d31a53952ea3382fe671799e7ce18bee9).
+Supported engine: [dcb87b62c7b8fb5c00f8464e35c723311cfdb559](https://github.com/timfewi/sanguis-engine/tree/dcb87b62c7b8fb5c00f8464e35c723311cfdb559).
 After [setup](#build-from-clean-clones), run:
 
 ```sh
@@ -82,7 +82,7 @@ devenv shell -- just start tune --engine "$PWD/../sanguis-engine/build/sanguis"
 
 `sanguis tune` takes an absolute engine executable via `--engine` or
 `SANGUIS_ENGINE`. Both projects normally build `sanguis`. The tuner runs the local
-[engine CLI v1](https://github.com/timfewi/sanguis-engine/blob/5b0e771d31a53952ea3382fe671799e7ce18bee9/docs/cli-v1.md)
+[engine CLI v1](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/cli-v1.md)
 on trusted inputs. It prepares the unedited tuner once, then compares default
 Blood workers against 2 and 4 on fresh writable forks. Each fork receives
 the same one-file edit, release build, full release tests and output check.
@@ -226,7 +226,7 @@ starts a new experiment from the console.
 
 ## Replay and retention
 
-The supported engine includes the [replay contract](https://github.com/timfewi/sanguis-engine/blob/5b0e771d31a53952ea3382fe671799e7ce18bee9/docs/cli-v1.md#checkpoints-and-replay-additive-v1-operations)
+The supported engine includes the [replay contract](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/cli-v1.md#checkpoints-and-replay-additive-v1-operations)
 introduced in M2. Check it in a **new** private home with the engine from setup:
 
 ```sh
@@ -362,7 +362,7 @@ waves may already be gone. Start a new case rather than resuming one.
 ## Optional M3 shared builds
 
 The separate [benchmark](bench/measure_m3.py) uses the
-[M3 recipe contract](https://github.com/timfewi/sanguis-engine/blob/5b0e771d31a53952ea3382fe671799e7ce18bee9/docs/cli-v1.md#optional-shared-builds).
+[M3 recipe contract](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/cli-v1.md#optional-shared-builds).
 It shares the builder's engine pin. Ordinary tuning stays offline by default
 and never enables build sharing. Start in the tuner root with the `../engine`
 clone from setup.
@@ -427,7 +427,7 @@ and no net figure. Partial evidence and interrupted state may remain.
 ## Optional TinyCC backend traces
 
 The [local driver](bench/measure_tiny.py) runs the same small static x86-64
-build on `directory` or `firecracker` using the M4 engine from
+build on `directory` or `firecracker` using the pinned engine from
 [setup](#build-from-clean-clones). Ordinary `tune` still uses directory
 forks and defaults to offline. It needs neither a VM bundle nor KVM.
 
@@ -443,7 +443,7 @@ git clone --local --no-hardlinks --no-tags --single-branch . "$results/input"
 rev=$(git -C "$results/input" rev-parse HEAD)
 ```
 
-Follow the [M4 image setup](https://github.com/timfewi/sanguis-engine/blob/5b0e771d31a53952ea3382fe671799e7ce18bee9/docs/firecracker.md#local-setup)
+Follow the [Firecracker image setup](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/firecracker.md#local-setup)
 in `$results/source` to pack the private bundle including `tcc`. Keep the
 host tool closures available for VM runs. Back in the tuner root, set
 `SANGUIS_VM_DIR` to the bundle and `TESTED_SHA256` to the **engine** digest
@@ -509,7 +509,7 @@ Leave `TRACE_OBJECT` unset for the first pass, then set it to a listed name and
 repeat. Check its backend, `run_ids`, latest `run` and, for guests, `vm.sequence`.
 An interrupted preparation may publish nothing; a lost reply does not prove
 rollback. Preserve the logs before retiring branches or bases. Follow
-[M4 recovery](https://github.com/timfewi/sanguis-engine/blob/5b0e771d31a53952ea3382fe671799e7ce18bee9/docs/firecracker.md#recovery)
+[Firecracker recovery](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/firecracker.md#recovery)
 and use a new trace for any later measurement.
 
 ## Local baseline
