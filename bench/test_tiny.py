@@ -1,5 +1,7 @@
 import json
+import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +11,7 @@ from measure_tiny import (
     Trace, capabilities, check_identities, check_overlap, check_vm, digest, peak_overlap,
     probe_output, verify_logs,
 )
+from metrics import sample_disk, scan_home, scope_snapshot
 
 
 FLAGS = dict(filesystem_snapshot=True, memory_snapshot=True, process_resume=True, hardware_isolation=True)
@@ -48,7 +51,7 @@ class TinyChecks(unittest.TestCase):
         self.trace = Trace(SimpleNamespace(
             engine=str(binary), engine_sha256=digest(binary), source=self.root, rev="a" * 40,
             fixture=self.fixture, vm_dir=self.root, case="prepared", backend="firecracker",
-            seconds=80, concurrency=2, builds=2,
+            seconds=80, concurrency=2, builds=2, scope_counters=False, sample_disk_ms=None,
         ), self.root)
 
     def simulate(self, *replies):
@@ -60,9 +63,123 @@ class TinyChecks(unittest.TestCase):
         return json.loads((self.root / "result.json").read_text()), [c.args[0] for c in launch.call_args_list]
 
     def test_unavailable_stops_at_explicit_probe(self):
-        result, calls = self.simulate(reply(AVAILABLE | {"available": False, "reason": "no KVM"}))
+        self.trace.args.sample_disk_ms = 10
+        with patch("measure_tiny.scope_snapshot") as snapshot, patch("metrics.scan_home") as scan:
+            result, calls = self.simulate(reply(AVAILABLE | {"available": False, "reason": "no KVM"}))
+        snapshot.assert_not_called()
+        scan.assert_not_called()
+        self.assertEqual((result["scope_status"], result["disk"]), ("disabled", None))
         self.assertEqual((result["status"], result["reason"]), ("skipped", "no KVM"))
         self.assertEqual(calls, [[self.trace.args.engine, "capabilities", "--backend", "firecracker", "--json"]])
+
+    def test_scope_keeps_zero_distinct_from_missing_and_rejects_children(self):
+        readings = {"cgroup": "0::/user.slice/run-test.scope", "cgroup.procs": str(os.getpid()),
+                    "cpu.stat": "usage_usec 123", "memory.events": "max 2\noom 1\noom_kill 0",
+                    "memory.stat": "pgsteal 6"}
+
+        def read(path):
+            if path.name not in readings:
+                raise FileNotFoundError
+            return readings[path.name]
+
+        with patch.object(Path, "read_text", read), patch.object(Path, "iterdir", return_value=[]):
+            group, values = scope_snapshot()
+            self.assertEqual(values, dict(cpu_usec=123, peak_including_cache_bytes=None, max_events=2,
+                                          oom_events=1, oom_kills=0, reclaimed_pages=6))
+            self.assertEqual(scope_snapshot(partial=False), (None, None))
+            readings["memory.peak"] = "4096"
+            self.assertEqual(scope_snapshot(group)[1]["peak_including_cache_bytes"], 4096)
+            self.assertEqual(scope_snapshot(partial=False)[1], dict(cpu_usec=123, peak_including_cache_bytes=4096,
+                                                                    max_events=2, oom_kills=0, reclaimed_pages=6))
+            with patch.object(Path, "iterdir", return_value=[self.root]):
+                self.assertEqual(scope_snapshot(), (None, None))
+            readings["cgroup"] = "0::/run-other.scope"
+            self.assertEqual(scope_snapshot(group), (None, None))
+
+    def test_unavailable_scope_does_not_skip_or_retry_a_failed_build(self):
+        self.trace.args.scope_counters = True
+        with patch("measure_tiny.scope_snapshot", return_value=(None, None)) as snapshot:
+            result, calls = self.simulate(reply(AVAILABLE), reply({}, -9, timed_out=True))
+        snapshot.assert_called_once_with()
+        self.assertEqual((result["status"], len(calls)), ("incomplete", 2))
+        self.assertEqual((result["scope_status"], result["scope_before"], result["scope_after"]),
+                         ("unavailable", None, None))
+
+    def test_expired_scan_is_not_a_zero_byte_reading(self):
+        (self.trace.home / "file").write_bytes(b"data")
+        self.assertIsNone(scan_home(self.trace.home, threading.Event(), 0))
+        with sample_disk(self.trace.home, 1, 0) as disk:
+            pass
+        self.assertEqual((disk["samples"], disk["periodic_max_bytes"]), (0, None))
+
+    def test_scan_counts_links_once_and_does_not_follow_replaced_directory(self):
+        home = self.trace.home
+        (home / "file").write_bytes(b"data")
+        (home / "copy").hardlink_to(home / "file")
+        (home / "outside").symlink_to(self.root)
+        provisional = home / ".new"
+        provisional.mkdir()
+        expected = sum(p.lstat().st_blocks * 512 for p in (home / "file", home / "outside", provisional))
+        original = os.open
+
+        def replace(name, *args, **kwargs):
+            if name == provisional.name:
+                provisional.rename(self.root / "retired")
+                provisional.symlink_to(self.root)
+            return original(name, *args, **kwargs)
+
+        with patch("metrics.os.open", replace):
+            self.assertEqual(scan_home(home, threading.Event(), self.trace.deadline), (expected, 1))
+
+    def test_transient_sample_survives_disposal_without_a_sample_log(self):
+        self.trace.args.sample_disk_ms = 1
+        sampled = threading.Event()
+
+        def scan(*args):
+            reading = scan_home(*args)
+            if reading and reading[0]:
+                sampled.set()
+            return reading
+
+        def workload():
+            path = self.trace.home / ".provisional"
+            path.write_bytes(b"x" * 65536)
+            self.assertTrue(sampled.wait(2))
+            path.unlink()
+            self.trace.result.update(built_bytes=0, checked_bytes=0, retained_bytes=0)
+
+        with patch("metrics.scan_home", scan), patch.object(self.trace, "workload", workload):
+            result, _ = self.simulate(reply(AVAILABLE))
+        self.assertEqual(result["status"], "complete")
+        disk = result["disk"]
+        self.assertGreater(disk["max_bytes"], disk["final_bytes"])
+        self.assertEqual(disk["max_bytes"], disk["periodic_max_bytes"])
+        self.assertGreater(disk["samples"], 0)
+        self.assertTrue(all(isinstance(value, int) for value in disk.values()))
+
+    def test_observer_joins_on_cancellation_and_propagates_scan_errors(self):
+        started = threading.Event()
+        stopped = threading.Event()
+
+        def scan(home, stop, deadline):
+            started.set()
+            if stop.wait(2):
+                stopped.set()
+
+        with patch("metrics.scan_home", scan), self.assertRaises(KeyboardInterrupt):
+            with sample_disk(self.trace.home, 1000, self.trace.deadline):
+                self.assertTrue(started.wait(2))
+                raise KeyboardInterrupt
+        self.assertTrue(stopped.is_set())
+        started.clear()
+
+        def fail(*args):
+            started.set()
+            raise PermissionError("unreadable")
+
+        with patch("metrics.scan_home", fail), self.assertRaises(PermissionError):
+            with sample_disk(self.trace.home, 1, self.trace.deadline):
+                self.assertTrue(started.wait(2))
 
     def test_failed_or_malformed_probe_is_not_a_skip(self):
         unavailable = AVAILABLE | {"available": False}
@@ -130,8 +247,74 @@ class TinyChecks(unittest.TestCase):
         for name in ("tcc", "kernel", "initrd", "mkfs", "setpriv", "firecracker"):
             (self.root / name).write_bytes(b"unverified")
         (self.root / "tcc").chmod(0o500)
-        with self.assertRaisesRegex(ValueError, "TinyCC"):
+        for backend in ("directory", "firecracker"):
+            self.trace.args.backend = backend
+            with self.subTest(backend=backend), self.assertRaisesRegex(ValueError, "TinyCC"):
+                self.trace.bundle()
+
+    def test_only_directory_accepts_compiler_alone_and_ignores_vm_files(self):
+        compiler = self.root / "tcc"
+        compiler.write_bytes(b"reference")
+        compiler.chmod(0o500)
+        expected = {"tcc": digest(compiler)}
+        with patch("measure_tiny.TCC", expected["tcc"]):
+            with self.assertRaisesRegex(ValueError, "kernel"):
+                self.trace.bundle()
+            self.trace.args.backend = "directory"
+            self.assertEqual(self.trace.bundle(), expected)
+            for name in ("kernel", "initrd", "mkfs", "setpriv", "firecracker"):
+                (self.root / name).write_bytes(name.encode())
+            self.assertEqual(self.trace.bundle(), expected)
+            self.trace.args.backend = "firecracker"
+            self.assertEqual(set(self.trace.bundle()), {"tcc", "kernel", "initrd", "mkfs", "setpriv", "firecracker"})
+
+    def test_directory_rejects_missing_linked_nonexecutable_and_public_inputs(self):
+        self.trace.args.backend = "directory"
+        compiler = self.root / "tcc"
+        with self.assertRaisesRegex(ValueError, "tcc"):
             self.trace.bundle()
+        self.fixture.chmod(0o500)
+        compiler.symlink_to(self.fixture)
+        with patch("measure_tiny.TCC", self.fixture_pin):
+            with self.assertRaisesRegex(ValueError, "tcc"):
+                self.trace.bundle()
+            compiler.unlink()
+            compiler.write_bytes(self.fixture.read_bytes())
+            compiler.chmod(0o400)
+            with self.assertRaisesRegex(ValueError, "TinyCC"):
+                self.trace.bundle()
+            compiler.chmod(0o500)
+            self.root.chmod(0o750)
+            with self.assertRaisesRegex(ValueError, "private"):
+                self.trace.bundle()
+
+    def test_directory_rejects_output_that_splits_the_compiler_search_path(self):
+        self.trace.args.backend = "directory"
+        self.trace.directory = self.root / "output:split"
+        self.trace.directory.mkdir()
+        with self.assertRaisesRegex(ValueError, "output path"), self.trace.compiler_path():
+            self.fail("Ambiguous compiler path exposed")
+
+    def test_directory_stages_only_verified_bytes_and_cleans_up_on_failure(self):
+        self.trace.args.backend = "directory"
+        original = self.trace.env["PATH"]
+        compiler = self.root / "tcc"
+        compiler.write_bytes(b"reference")
+        compiler.chmod(0o700)
+        with patch("measure_tiny.TCC", digest(compiler)):
+            with self.assertRaises(KeyboardInterrupt), self.trace.compiler_path():
+                tools = Path(self.trace.env["PATH"].split(os.pathsep)[0])
+                staged = tools / "tcc"
+                self.assertEqual(list(tools.iterdir()), [staged])
+                self.assertFalse(staged.is_symlink())
+                self.assertTrue(os.access(staged, os.X_OK))
+                self.assertEqual(digest(staged), digest(compiler))
+                raise KeyboardInterrupt
+            self.assertFalse(tools.exists())
+            self.assertEqual(self.trace.env["PATH"], original)
+            compiler.write_bytes(b"replaced")
+            with self.assertRaisesRegex(ValueError, "staging"), self.trace.compiler_path():
+                self.fail("Changed compiler exposed")
 
     def test_git_head_and_clean_checkout_are_both_required(self):
         root = str(self.root).encode()

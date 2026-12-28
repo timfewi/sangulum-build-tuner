@@ -443,22 +443,35 @@ git clone --local --no-hardlinks --no-tags --single-branch . "$results/input"
 rev=$(git -C "$results/input" rev-parse HEAD)
 ```
 
-Follow the [Firecracker image setup](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/firecracker.md#local-setup)
-in `$results/source` to pack the private bundle including `tcc`. Keep the
-host tool closures available for VM runs. Back in the tuner root, set
-`SANGUIS_VM_DIR` to the bundle and `TESTED_SHA256` to the **engine** digest
-recorded when you built and checked `SANGUIS_ENGINE`. Keep that digest fixed.
-Use canonical absolute paths. Run one case at a time, then repeat with
-`--backend firecracker` on a host with read/write KVM access.
+For `directory`, `--vm-dir` needs only the pinned static `tcc` executable.
+Set `TCC` to the trusted file (for example, `tcc` from an existing bundle),
+`SANGUIS_ENGINE` to the checked engine and `TESTED_SHA256` to its recorded
+**engine** digest. Use canonical absolute paths. The driver temporarily
+stages a verified `tcc` copy under `--output` for the fixture's `PATH`,
+so choose executable storage and a path without `:`. No VM images, KVM
+or Nix are required to run this case.
 
 ```sh
+export SANGUIS_VM_DIR="$results/tools"
+mkdir -m 700 "$SANGUIS_VM_DIR"
+install -m 500 "${TCC:?set the pinned TinyCC path}" "$SANGUIS_VM_DIR/tcc"
 systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s -- \
   python3 -B bench/measure_tiny.py \
     --engine "${SANGUIS_ENGINE:?}" --engine-sha256 "${TESTED_SHA256:?}" \
     --vm-dir "${SANGUIS_VM_DIR:?}" --fixture "$results/source/fixtures/tiny/build.sh" \
     --source "$results/input" --rev "$rev" --output "$results" \
-    --backend directory --case prepared --builds 2 --concurrency 2 --seconds 80
+    --backend directory --case prepared --builds 4 --concurrency 2 --seconds 80 \
+    --scope-counters --sample-disk-ms 20
 ```
+
+The driver checks `tcc` against SHA-256
+`9d49c20e1a050937b4d2aa85312f58990c6f658fde623dcb8fc9dcc29677e901`.
+An existing private full bundle works too: set `SANGUIS_VM_DIR` to it and
+run just the `systemd-run` command. For `--backend firecracker`, follow the
+[image setup](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/firecracker.md#local-setup)
+in `$results/source`. Use the full bundle with `tcc`, `kernel`, `initrd`,
+`mkfs`, `setpriv` and `firecracker`, its host tool closures and read/write
+KVM access. Required files must be regular files, not symlinks.
 
 - `fresh` builds each target during a new `prepare`. `prepared` builds a
   common parent first, forks all siblings, then rebuilds on each with `exec`.
@@ -469,19 +482,43 @@ systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s -- 
   case, including cleanup (1–80, default 80).
 - Exit 0 means `complete`. Only a successful `capabilities` reply with
   `available: false` yields `skipped` (77). Check the reason in `result.json`:
-  missing KVM access and bundle problems can both make a backend unavailable.
-  A failed request, malformed reply, boot error, timeout or failed check is
-  `incomplete` (1). There is no retry or fallback to host commands.
+  for example, KVM access may be unavailable. Missing required files,
+  a rejected compiler, failed requests or checks, malformed replies, boot
+  errors and timeouts are `incomplete` (1). There is no retry or fallback.
 
-Keep the printed directory private. `inputs.json` identifies the engine,
-compiler, bundle, fixture and Git archive. In `result.json`, `first_correct_ns`
+Both monitoring flags are optional and off by default:
+
+- `--scope-counters` reads cgroup v2 before preflight and after the case.
+  Launch Python directly in a new user scope as above, with no sibling
+  processes or child groups. `scope_status` is `disabled`, `unavailable`,
+  `partial` or `measured`. Missing readings are `null`, not zero. Subtract
+  `scope_before` from `scope_after` for CPU microseconds, reclaimed pages,
+  memory limit events, OOM events and kills. Use the **absolute** final
+  `peak_including_cache_bytes`; it includes startup, descendants and file cache.
+  A skipped case has at most preflight costs.
+- `--sample-disk-ms N` waits 1–1000 ms between scans of the entire private
+  `SANGUIS_HOME` during builds, probes and disposal. `disk.periodic_max_bytes`
+  can catch provisional files and new generations between checkpoints.
+  `disk.final_bytes` is a separate scan after input rechecks. `disk.max_bytes`
+  takes the largest periodic or checkpoint reading, including that final scan.
+  Check `samples`, `races`, `scan_ns` and `thread_cpu_ns` in `disk`. Scans
+  are non-atomic, can miss short spikes or count shared extents repeatedly,
+  and cost time and CPU within the budget. This is neither a physical peak
+  nor unique storage. Omit both flags for a matched overhead control.
+
+Keep the printed directory private. In `inputs.json`, `rev` and
+`archive_sha256` identify the clean workload imported from `--source`;
+`driver_sha256` identifies the local benchmark script. The engine and build
+fixture have separate hashes. `bundle` records only `tcc` for directory,
+all six files for Firecracker. In `result.json`, `first_correct_ns`
 includes preflight and any parent preparation up to the first verified target
 log. `batch_ns` excludes those initial costs but includes the prepared forks.
 Use `elapsed_ns` for the whole run through probes, drops, collection and
 input rechecks. `built_bytes`, `checked_bytes` and `retained_bytes` sample
 engine storage after building, verification and cleanup respectively. They
 do not measure peak disk use. Compare complete cases only, with identical
-inputs, case, count and concurrency. See the [measurement limits](.tabula/engine.md#tinycc-backend-traces).
+inputs, case, count, concurrency and monitoring settings. See the
+[measurement limits](.tabula/engine.md#tinycc-backend-traces).
 
 ### Inspect an interrupted trace
 

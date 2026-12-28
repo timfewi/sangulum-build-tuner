@@ -65,7 +65,8 @@ Edits use monotonic wall time; build, test and probe durations
 come from the engine (setup uses child wall time). Parallel build intervals
 must overlap; their sum is not wall time. `wait4` CLI CPU includes waited
 children; controller CPU excludes separate Git processes. Optional Linux v2
-scope readings cover a transient scope with only the controller at sampling.
+[scope readings](../bench/metrics.py) cover a transient scope with only
+the controller at sampling.
 Subtract CPU and reclaimed-page counters, not the peak including startup
 and file cache. Missing readings are null.
 
@@ -103,8 +104,11 @@ are experimental. New Firecracker preparations skip the absent keyboard
 controller probe; restored snapshots keep their original boot arguments.
 Check the executable before every CLI call. Require the clean declared Git
 root, commit and archive digest, fixed fixture bytes and reference compiler.
-Record bundle hashes and recheck inputs after cleanup. Use only a new private
-engine home. Only a valid, successful capabilities response reporting
+Directory hashes only executable `tcc` in the private bundle and prepends
+a temporary directory containing just its verified copy to `PATH`.
+Firecracker hashes all six required files. Reject symlinks and recheck
+inputs after cleanup. Use only a new private engine home. Only a valid,
+successful capabilities response reporting
 unavailability skips the case. Its reason can describe hardware or setup.
 Failed requests and malformed replies stop as incomplete. Never switch
 backends or replay a request after [interruption](../README.md#inspect-an-interrupted-trace).
@@ -137,8 +141,20 @@ CPU. Peak RSS is the largest individual command value. The controller's
 own high-water mark uses `VmHWM`. Neither measures aggregate memory or guest
 utilization. Allocated engine-home blocks after builds, after checks and
 after cleanup exclude copied traces and may double-count shared extents.
-`retained_bytes` is the final sample, not a disk high-water mark. Keep
-command replies and logs private; do not capture the controller environment
-or machine inventory.
+`retained_bytes` is the post-GC checkpoint.
+
+The [optional monitors](../bench/metrics.py) are read-only. Scope endpoints
+require the same current `run-*.scope` leaf with no other processes or child
+groups. They cannot detect unrelated activity between reads. Subtract
+cumulative counters only; `memory.peak` includes startup and file cache.
+The release driver keeps its original field set; TinyCC allows partial reads.
+The disk observer starts after capabilities, stops and joins on every exit
+from the workload and retains only aggregates. Count `st_blocks * 512`
+once per device/inode per scan, using directory descriptors without following
+symlinks. Count disappearing entries as races. Concurrent renames can mix
+generations or hide files. `disk.max_bytes` includes the checkpoints and a
+final post-recheck scan. Observer CPU is part of controller and scope CPU;
+scan times overlap client work. Keep command replies and logs private;
+do not capture the controller environment or machine inventory.
 Each run is one observation. The [synthetic guards](../bench/test_tiny.py)
 exercise these boundaries without starting a backend.

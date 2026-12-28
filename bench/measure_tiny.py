@@ -4,15 +4,18 @@ import argparse
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 from baseline import allocated, command, engine_path
 from engine import RUN_FIELDS, check_result, envelope, history, integer, require
+from metrics import sample_disk, scope_snapshot
 from tune import save
 
 
@@ -176,14 +179,38 @@ class Trace:
     def bundle(self):
         require(self.args.vm_dir.is_dir() and self.args.vm_dir.stat().st_mode & 0o077 == 0,
                 "Expected a private VM bundle")
-        files = ("tcc", "kernel", "initrd", "mkfs", "setpriv", "firecracker")
+        files = ("tcc",) if self.args.backend == "directory" else (
+            "tcc", "kernel", "initrd", "mkfs", "setpriv", "firecracker",
+        )
         for name in files:
             path = self.args.vm_dir / name
-            require(path.is_file() and not path.is_symlink(), f"Missing trusted bundle file: {name}")
+            require(not path.is_symlink() and path.is_file(), f"Missing trusted bundle file: {name}")
         hashes = {name: digest(self.args.vm_dir / name) for name in files}
         require(hashes["tcc"] == TCC and os.access(self.args.vm_dir / "tcc", os.X_OK),
                 "Expected the reference TinyCC executable")
         return hashes
+
+    @contextmanager
+    def compiler_path(self):
+        """Expose only the pinned host compiler to the unmodified directory fixture."""
+        if self.args.backend != "directory":
+            yield
+            return
+        with tempfile.TemporaryDirectory(dir=self.directory) as tools:
+            require(os.pathsep not in tools, "Directory output path cannot contain ':'")
+            compiler = Path(tools) / "tcc"
+            source = self.args.vm_dir / "tcc"
+            with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), "rb") as src, compiler.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+            require(digest(compiler) == TCC, "TinyCC changed during staging")
+            compiler.chmod(0o500)
+            require(os.access(compiler, os.X_OK), "Staged TinyCC is not executable")
+            original = self.env["PATH"]
+            self.env["PATH"] = f"{tools}:{original}"
+            try:
+                yield
+            finally:
+                self.env["PATH"] = original
 
     def call(self, label, operation, *options, argv=None):
         args = self.args
@@ -340,6 +367,9 @@ class Trace:
 
     def run(self):
         path = self.directory / "result.json"
+        scope, before = scope_snapshot() if self.args.scope_counters else (None, None)
+        self.result.update(scope_status="unavailable" if self.args.scope_counters else "disabled",
+                           scope_before=before, scope_after=None, disk_interval_ms=self.args.sample_disk_ms, disk=None)
         save(path, self.result)
         try:
             fixture = self.args.fixture.read_bytes()
@@ -352,28 +382,39 @@ class Trace:
                 "bundle": self.hashes, "fixture_sha256": FIXTURE, "driver_sha256": digest(Path(__file__)),
             })
             self.call("capabilities", "capabilities")
-            if self.args.backend == "directory":
-                tools = self.directory / "bin"
-                tools.mkdir()
-                (tools / "tcc").symlink_to(self.args.vm_dir / "tcc")
-                self.env["PATH"] = f"{tools}:{self.env['PATH']}"
-            self.result["preflight_ns"] = self.elapsed()
-            self.workload()
+            with self.compiler_path():
+                self.result["preflight_ns"] = self.elapsed()
+                with sample_disk(self.home, self.args.sample_disk_ms, self.deadline) as disk:
+                    self.result["disk"] = disk
+                    self.workload()
             require(self.bundle() == self.hashes and self.source() == self.archive
                     and digest(self.args.fixture) == FIXTURE and digest(Path(self.args.engine)) == self.args.engine_sha256,
                     "Inputs changed")
+            if disk is not None:
+                self.remaining()
+                disk["final_bytes"] = allocated(self.home)
+                disk["max_bytes"] = max(disk["periodic_max_bytes"] or 0, disk["final_bytes"],
+                                        self.result["built_bytes"], self.result["checked_bytes"],
+                                        self.result["retained_bytes"])
             self.remaining()
             self.result["status"] = "complete"
         except Unavailable as error:
             self.result.update(status="skipped", reason=str(error))
         except Exception as error:
             self.result.update(error=f"{type(error).__name__}: {error}")
+        if scope is not None:
+            _, after = scope_snapshot(scope)
+            if after is not None:
+                partial = None in before.values() or None in after.values()
+                self.result.update(scope_after=after, scope_status="partial" if partial else "measured")
         self.result.update(elapsed_ns=self.elapsed(), controller_cpu_ns=time.process_time_ns() - self.cpu_start,
                            controller_rss_kib=controller_peak_kib(),
                            events=sorted(self.events, key=lambda e: e["start_ns"]),
                            user_s=sum(e["user_s"] for e in self.events),
                            system_s=sum(e["system_s"] for e in self.events),
                            max_rss_kib=max((e["peak_rss_kib"] for e in self.events), default=None))
+        if self.result["status"] == "complete" and self.result["elapsed_ns"] >= self.args.seconds * 10**9:
+            self.result.update(status="incomplete", error="Case deadline exhausted")
         save(path, self.result)
         return self.result["status"]
 
@@ -387,6 +428,8 @@ def main():
     parser.add_argument("--builds", type=int, choices=COUNTS, required=True)
     parser.add_argument("--concurrency", type=int, default=2)
     parser.add_argument("--seconds", type=int, default=80)
+    parser.add_argument("--scope-counters", action="store_true", help="read dedicated cgroup v2 counters before and after")
+    parser.add_argument("--sample-disk-ms", type=int, help="sample engine home allocation; wait 1–1000 ms between scans")
     parser.add_argument("--rev", required=True, help="full commit ID of the clean input checkout")
     for key in ("source", "fixture", "vm-dir", "output"):
         parser.add_argument("--" + key, required=True)
@@ -395,6 +438,8 @@ def main():
         parser.error("Expected lowercase engine SHA-256 and full Git commit ID")
     if not 1 <= args.seconds <= 80 or not 1 <= args.concurrency <= max(COUNTS):
         parser.error("Expected 1–80 seconds and 1–8 concurrent clients")
+    if args.sample_disk_ms is not None and not 1 <= args.sample_disk_ms <= 1000:
+        parser.error("Expected 1–1000 ms between disk scans")
     args.concurrency = min(args.builds, args.concurrency)
     for key in ("source", "fixture", "vm_dir", "output"):
         path = Path(getattr(args, key))

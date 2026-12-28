@@ -18,6 +18,7 @@ from baseline import allocated, command, engine_path, executable
 from check_replay import check_dropped, unchanged_state
 from engine import Engine, ROOTS, check_result, envelope, integer, invalid_number, object_roots, require, unique_fields
 from measure_tiny import COUNTS, SHA, capabilities, digest, peak_overlap
+from metrics import scope_snapshot
 from prepare import PROGRAM, commands
 from tune import save
 from workload import MAIN, USAGE, WORKLOADS
@@ -32,26 +33,8 @@ def decode(text):
 
 
 def scope_counters():
-    """Optional Linux v2 counters only for an otherwise empty transient scope."""
-    try:
-        line, = Path("/proc/self/cgroup").read_text().splitlines()
-        if not re.fullmatch(r"0::/(?:[^/]+/)*run-[^/]+\.scope", line) or ".." in Path(line).parts:
-            return None
-        group = Path("/sys/fs/cgroup") / line[4:]
-        if (group / "cgroup.procs").read_text().split() != [str(os.getpid())] or any(
-                p.is_dir() for p in group.iterdir()):
-            return None
-
-        def counters(name):
-            return dict(row.split() for row in (group / name).read_text().splitlines())
-
-        events, stats = counters("memory.events"), counters("memory.stat")
-        return {"cpu_usec": int(counters("cpu.stat")["usage_usec"]),
-                "peak_including_cache_bytes": int((group / "memory.peak").read_text()),
-                "max_events": int(events["max"]), "oom_kills": int(events["oom_kill"]),
-                "reclaimed_pages": int(stats["pgsteal"]) if "pgsteal" in stats else None}
-    except (OSError, ValueError, KeyError):
-        return None
+    """Keep the release benchmark's original required fields and optional reclaim count."""
+    return scope_snapshot(partial=False)[1]
 
 
 def verify(phase, stdout, stderr, edited=None):
