@@ -4,7 +4,7 @@ A personal agent that tunes its own Blood build on one Linux machine. It
 tries worker counts on fresh directory forks and recommends a change only
 when three new comparisons agree. It never writes settings to your project.
 
-Supported engine: [dcb87b62c7b8fb5c00f8464e35c723311cfdb559](https://github.com/timfewi/sanguis-engine/tree/dcb87b62c7b8fb5c00f8464e35c723311cfdb559).
+Supported engine: [c32d07c2684e3734f36981ee8da5e40cb5a7dc60](https://github.com/timfewi/sanguis-engine/tree/c32d07c2684e3734f36981ee8da5e40cb5a7dc60).
 After [setup](#build-from-clean-clones), run:
 
 ```sh
@@ -64,10 +64,13 @@ export SANGUIS_ENGINE="$RESULTS/bin/engine" TUNER="$RESULTS/bin/tuner"
 
 `python3 -B bench/build_linux.py --engine-revision` prints the [shared pin](bench/engine.py).
 The [builder](bench/build_linux.py) uses `git archive` at that commit,
-ignoring the engine working tree and HEAD. It checks the archive's embedded
-commit ID before extraction, builds both release binaries offline with
-`--frozen` and prints SHA-256 digests for the archive and binaries. The tuner uses
-`DEVENV_ROOT` to locate its Python runner even outside devenv. Keep the
+ignoring the engine working tree and HEAD. It sets `tar.umask=0002` for
+that Git command only, so local mode settings cannot change the tar digest.
+It checks the embedded commit ID and pinned SHA-256 before extraction.
+Use a clone without local or global attributes that alter the export.
+Both release builds run offline with `--frozen`. The builder prints the
+archive and binary digests. The tuner uses `DEVENV_ROOT` to locate its
+Python runner even outside devenv. Keep the
 checkout, binaries and exports together. An independently supplied engine
 path is checked for stability by hash; the CLI does not attest its source.
 
@@ -82,7 +85,7 @@ devenv shell -- just start tune --engine "$PWD/../sanguis-engine/build/sanguis"
 
 `sanguis tune` takes an absolute engine executable via `--engine` or
 `SANGUIS_ENGINE`. Both projects normally build `sanguis`. The tuner runs the local
-[engine CLI v1](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/cli-v1.md)
+[engine CLI v1](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/cli-v1.md)
 on trusted inputs. It prepares the unedited tuner once, then compares default
 Blood workers against 2 and 4 on fresh writable forks. Each fork receives
 the same one-file edit, release build, full release tests and output check.
@@ -226,7 +229,7 @@ starts a new experiment from the console.
 
 ## Replay and retention
 
-The supported engine includes the [replay contract](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/cli-v1.md#checkpoints-and-replay-additive-v1-operations)
+The supported engine includes the [replay contract](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/cli-v1.md#checkpoints-and-replay-additive-v1-operations)
 introduced in M2. Check it in a **new** private home with the engine from setup:
 
 ```sh
@@ -307,8 +310,10 @@ export SANGUIS_HOME="${run:?set run to the evidence directory}/engine"
 "$engine" gc --dry-run --json
 ```
 
-If an interrupted trial is still listed, inspect it and save any needed logs
-before `"$engine" drop BRANCH --json`, substituting its name. Preview again.
+After `runner_lost`, a foreground command may still be writing. If inspection
+or GC returns `busy`, wait for the writers to stop. For a listed interrupted
+trial, wait for `inspect` to succeed and save any needed logs before
+`"$engine" drop BRANCH --json`, substituting its name. Preview again.
 `"$engine" gc --collect --json` removes **all** unreferenced inputs in this
 home, ending their replay window. Compare `candidates` with `collected`.
 To also retire the unused base, preview with
@@ -359,22 +364,38 @@ for locks to clear, then [list the retained objects](#preview-and-clean-expired-
 and use `"$engine" inspect NAME --json` before any manual cleanup. Earlier
 waves may already be gone. Start a new case rather than resuming one.
 
-## Optional M3 shared builds
+## Export the pinned engine for benchmarks
 
-The separate [benchmark](bench/measure_m3.py) uses the
-[M3 recipe contract](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/cli-v1.md#optional-shared-builds).
-It shares the builder's engine pin. Ordinary tuning stays offline by default
-and never enables build sharing. Start in the tuner root with the `../engine`
-clone from setup.
-Use the **engine's** pinned development shell for its `SANGUIS_BLOOD_V1_PATH`,
-Blood and Clang. In Bash on Linux with a systemd user session:
+For M3 or TinyCC, start in the tuner root with the `../engine` clone from
+[setup](#build-from-clean-clones). In Bash, verify the same unprefixed tar
+as the Linux builder before extracting the tools and fixtures:
 
 ```sh
 set -euo pipefail
-tuner_root=$PWD
 results=$(mktemp -d "$HOME/scratch/work.XXXXXXXX")
 pin=$(python3 -B bench/build_linux.py --engine-revision)
-git --no-replace-objects -C ../engine archive --prefix=source/ "$pin" | tar -xf - -C "$results"
+(
+  umask 077
+  git --no-replace-objects -c tar.umask=0002 -C ../engine archive --format=tar "$pin" > "$results/engine.tar"
+  test "$(git get-tar-commit-id < "$results/engine.tar")" = "$pin"
+  printf '%s  %s\n' 7d8fd901e9ff5068a4bc2d143de4eadc4eb27f729ee0b488d0a79c9b19e6768f \
+    "$results/engine.tar" | sha256sum -c -
+  mkdir "$results/source"
+  tar -xf "$results/engine.tar" -C "$results/source"
+)
+```
+
+## Optional M3 shared builds
+
+The separate [benchmark](bench/measure_m3.py) uses the
+[M3 recipe contract](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/cli-v1.md#optional-shared-builds).
+Ordinary tuning stays offline by default and never enables build sharing.
+[Export the pinned engine](#export-the-pinned-engine-for-benchmarks), then
+use the **engine's** development shell for its `SANGUIS_BLOOD_V1_PATH`,
+Blood and Clang. Continue in the same Bash session on Linux with user systemd:
+
+```sh
+tuner_root=$PWD
 cd "$results/source"
 devenv shell -- just build
 install -m 500 build/sanguis "$results/engine"
@@ -423,23 +444,20 @@ local sample, possibly negative.
 `--seconds` sets a case-wide budget (1–80, default 80). A timeout, missing
 join, failed check or incomplete cleanup exits nonzero with `incomplete`
 and no net figure. Partial evidence and interrupted state may remain.
+After `worker_lost`, a surviving compiler can keep the build key and GC
+busy until it stops.
 
 ## Optional TinyCC backend traces
 
 The [local driver](bench/measure_tiny.py) runs the same small static x86-64
-build on `directory` or `firecracker` with the [pinned engine](#build-from-clean-clones).
-For `--backend kvm`, use the [experimental engine and matched comparison](#experimental-direct-linux-kvm).
-Ordinary `tune` uses directory forks and defaults to offline. It needs
-neither a VM bundle nor KVM.
+build on `directory`, `firecracker` or [experimental direct KVM](#experimental-direct-linux-kvm)
+with the [pinned engine](#build-from-clean-clones). Both `tune` and the
+Tuner release benchmark use directory forks. Neither needs a VM bundle or KVM.
 
-Use trusted local inputs on Linux x86-64. From the tuner root in Bash,
-export the pinned engine sources and make one clean input clone:
+Use trusted local inputs on Linux x86-64. [Export the pinned engine](#export-the-pinned-engine-for-benchmarks),
+then make one clean input clone in the same Bash session:
 
 ```sh
-set -euo pipefail
-results=$(mktemp -d "$HOME/scratch/work.XXXXXXXX")
-pin=$(python3 -B bench/build_linux.py --engine-revision)
-git --no-replace-objects -C ../engine archive --prefix=source/ "$pin" | tar -xf - -C "$results"
 git clone --local --no-hardlinks --no-tags --single-branch . "$results/input"
 rev=$(git -C "$results/input" rev-parse HEAD)
 ```
@@ -469,7 +487,7 @@ The driver checks `tcc` against SHA-256
 `9d49c20e1a050937b4d2aa85312f58990c6f658fde623dcb8fc9dcc29677e901`.
 An existing private full bundle works too: set `SANGUIS_VM_DIR` to it and
 run just the `systemd-run` command. For `--backend firecracker`, follow the
-[image setup](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/firecracker.md#local-setup)
+[image setup](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/firecracker.md#local-setup)
 in `$results/source`. Use the full bundle with `tcc`, `kernel`, `initrd`,
 `mkfs`, `setpriv` and `firecracker`, its host tool closures and read/write
 KVM access. Required files must be regular files, not symlinks.
@@ -528,19 +546,26 @@ inputs, case, count, concurrency and monitoring settings. See the
 
 ### Experimental direct Linux KVM
 
-The [experimental CLI v1](https://github.com/timfewi/sanguis-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/docs/cli-v1.md#experimental-kvm-backend)
-provides a direct monitor alongside Firecracker. The supported pin
-`dcb87b62` lacks this backend. Passing it to `--backend kvm` is an error
-(1), not a hardware skip. Only a compatible, successful capability reply
+The [pinned CLI v1](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/cli-v1.md#experimental-kvm-backend)
+includes an experimental direct monitor. Build with Linux x86-64 KVM
+headers. Use the [guest setup](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/README.md#local-vm-forks)
+in `$results/source`, then run the TinyCC command above with `--backend kvm`
+and `--vm-dir` pointing to the bundle. An incompatible CLI fails (1).
+Only a compatible, successful capability reply
 with `experimental: true`, `format: "kvm-x86_64-linux-full-v1"` and
 `available: false` skips (77). Each named KVM snapshot must match this
 format and the SHA-256 of the trimmed local Linux boot ID.
 
-Use the **same experimental executable** for both sides. From the tuner
-root in the [development shell](#development), use Bash, a full sibling
+### Reproduce the historical comparison
+
+The [single-host results](#single-host-tinycc-comparison) used the earlier
+[experimental CLI v1](https://github.com/timfewi/sanguis-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/docs/cli-v1.md#experimental-kvm-backend).
+Use the **same experimental executable** for both sides. From the
+[original driver checkout](https://github.com/timfewi/sanguis-build-tuner/tree/a4de3807e31e4e3eb34ca2196bc4ce1adcee91df)
+in the [development shell](#development), use Bash, a full sibling
 `../engine` clone, Linux x86-64 KVM headers, read/write `/dev/kvm` access
-and a systemd user session with cgroup v2. Keep the driver in the current
-checkout; the older, clean tuner commit below is only the guest input.
+and a systemd user session with cgroup v2. The older, clean tuner commit
+below is only the guest input.
 The [original fixture](https://github.com/timfewi/sanguis-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/fixtures/tiny/build.sh)
 compiles and runs a static C program, not the tuner. The driver requires
 the fixture's exact bytes, including the final newline.
@@ -668,7 +693,7 @@ Leave `TRACE_OBJECT` unset for the first pass, then set it to a listed name and
 repeat. Check its backend, `run_ids`, latest `run` and, for guests, `vm.sequence`.
 An interrupted preparation may publish nothing; a lost reply does not prove
 rollback. Preserve the logs before retiring branches or bases. Follow
-[Firecracker recovery](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/firecracker.md#recovery)
+[Firecracker recovery](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/firecracker.md#recovery)
 and use a new trace for any later measurement.
 
 ## Local baseline

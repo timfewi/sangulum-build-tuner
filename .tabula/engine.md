@@ -1,18 +1,20 @@
 # Engine integration
 
-`ENGINE_REVISION` in the [CLI client](../bench/engine.py) owns the supported
-engine commit. Keep the [setup links](../README.md#build-from-clean-clones)
-and this [CLI reference](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/cli-v1.md)
-aligned with it. [Tuning](../bench/tune.py) records it as `engine_target`;
-the [M3 driver](../bench/measure_m3.py) records it as `reference`. These
-are targets, not provenance claims about an arbitrary executable.
+Update `ENGINE_REVISION` and `ENGINE_ARCHIVE_SHA256` in the
+[CLI client](../bench/engine.py) together with the [benchmark export](../README.md#export-the-pinned-engine-for-benchmarks),
+[setup links](../README.md#build-from-clean-clones)
+and [CLI reference](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/cli-v1.md).
+[Tuning](../bench/tune.py) records the commit as `engine_target`;
+the [M3 driver](../bench/measure_m3.py) uses `reference`. Neither proves
+the origin of a supplied binary.
 
 ## Portable build
 
 The [Linux builder](../bench/build_linux.py) prints the pin with
-`--engine-revision`. It archives the commit with replacement objects disabled
-and checks the tar commit ID before extraction. It reports the archive and
-binary SHA-256 digests. Both release builds use the same tools with separate
+`--engine-revision`. It disables replacement objects, sets `tar.umask=0002`
+only for `git archive` and checks the tar commit ID and SHA-256 before
+extraction. It prints archive and binary digests. Both release builds
+use the same tools with separate
 [private compiler state](../bench/baseline.py). Ordinary tuning uses literal
 commands, never a named recipe. Only the M3 benchmark requires the
 engine's pinned shell and `SANGUIS_BLOOD_V1_PATH`.
@@ -79,7 +81,7 @@ are unknown. These are individual observations on a shared host. The
 ## Optional M3 measurement
 
 The [driver](../bench/measure_m3.py) uses the
-[published recipe](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/cli-v1.md#optional-shared-builds)
+[published recipe](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/cli-v1.md#optional-shared-builds)
 on committed [tiny](../fixtures/tiny/src/main.blood). Check the supplied
 engine digest throughout. Compare two observed executions with either a
 concurrent build and join or a cold build and hit. The parallel baseline
@@ -100,13 +102,13 @@ The [driver](../bench/measure_tiny.py) checks the explicit executable hash
 before every call. Require the clean Git root, commit, archive and fixed
 fixture. Use a new private home and [trusted bundle](../README.md#optional-tinycc-backend-traces).
 Reject linked inputs; recheck after cleanup. Directory stages only a
-verified copy of pinned `tcc` on `PATH`. [Firecracker](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/firecracker.md)
+verified copy of pinned `tcc` on `PATH`. [Firecracker](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/firecracker.md)
 hashes six files. Both require the host compiler. New Firecracker boots
 skip the keyboard controller probe; restores keep the original arguments.
 
-Use one [experimental engine](../README.md#experimental-direct-linux-kvm)
-for [both backends](../README.md#single-host-tinycc-comparison), separate
-from the tuning pin. Direct `kvm` hashes `mkfs`, `kernel` and `initrd` only;
+The pin includes [experimental KVM](../README.md#experimental-direct-linux-kvm).
+Keep the [historical comparison](../README.md#reproduce-the-historical-comparison)
+on its original revisions. Direct `kvm` hashes only `mkfs`, `kernel` and `initrd`;
 probes check guest TinyCC. Require `experimental: true` and
 `kvm-x86_64-linux-full-v1` even when unavailable. Match named KVM snapshots
 to that format and the SHA-256 of the trimmed local Linux boot ID.

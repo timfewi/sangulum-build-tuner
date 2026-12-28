@@ -11,12 +11,32 @@ from tune import search_and_confirm, trial_commands
 
 class ContractTests(unittest.TestCase):
     def test_error_json_takes_precedence_over_the_process_code(self):
-        error = {
-            "schema_version": 1, "operation": "fork", "ok": False,
-            "error": {"code": "busy", "message": "lease held"},
+        for operation, code in (("fork", "busy"), ("exec", "runner_lost"), ("prepare", "worker_lost")):
+            error = {
+                "schema_version": 1, "operation": operation, "ok": False,
+                "error": {"code": code, "message": "retry later"},
+            }
+            with self.subTest(operation=operation), self.assertRaisesRegex(RuntimeError, f"{code}: retry later"):
+                envelope(json.dumps(error), operation, 1)
+
+    def test_interrupted_run_is_not_a_replayable_exit_137(self):
+        run = {
+            "run_id": "lost", "argv": ["build"], "result": "interrupted", "exit_code": None,
+            "started_at_ns": 10, "finished_at_ns": 0, "duration_ns": 0,
+            "stdout_path": "/logs/out", "stderr_path": "/logs/err",
         }
-        with self.assertRaisesRegex(RuntimeError, "busy: lease held"):
-            envelope(json.dumps(error), "fork", 1)
+        reply = {"runs": [run], "run_ids": ["lost"], "run": run}
+        self.assertEqual(history(reply, [], ["build"]), [run])
+        source = {"run_id": "original", "exit_code": 137}
+        replay = reply | {"replay_of": "original", "replay_status": "reproduced_failure"}
+        with self.assertRaisesRegex(ValueError, "Command result and exit disagree"):
+            check_result(replay, 137, 137, source)
+        run["exit_code"] = 137
+        with self.assertRaisesRegex(ValueError, "Invalid interrupted run"):
+            history(reply, [], ["build"])
+        run.update(result="failed", finished_at_ns=15, duration_ns=5)
+        history(reply, [], ["build"])
+        check_result(replay, 137, 137, source)
 
     def test_invalid_or_mismatched_response_is_never_success(self):
         reply = {"schema_version": 1, "operation": "exec", "ok": True, "extra": 1}

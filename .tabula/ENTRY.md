@@ -22,8 +22,10 @@ exercise `main` with in-memory arguments and captured output.
 The [Linux builder](../bench/build_linux.py), tuning and optional shared
 builds use the same [engine pin](../bench/engine.py). See
 [engine integration](engine.md) for source verification, replay and the
-separate M3 benchmark. [TinyCC backend traces](engine.md#tinycc-backend-traces)
-require an explicit engine digest and backend. [Setup](../README.md#build-from-clean-clones)
+separate M3 benchmark. Tuning and the release benchmark use directory
+forks. [TinyCC backend traces](engine.md#tinycc-backend-traces) require an
+explicit engine digest and backend. Only that driver offers Firecracker
+and experimental direct KVM. [Setup](../README.md#build-from-clean-clones)
 covers the portable toolchain and exports.
 
 ## Engine comparison
@@ -52,6 +54,11 @@ override. Three fresh pairs alternate order. Each must reduce build duration
 by at least 5% without increasing combined build and test duration. Otherwise
 keep the default. [Contract and decision tests](../bench/test_engine.py)
 cover invalid responses, stale history, incomplete trials and regressions.
+
+`runner_lost` and `worker_lost` are engine errors. An interrupted run
+has no exit code or replay record. A supervised exit 137 is a completed
+command failure. Wait for leases to clear before inspecting a busy name
+or collecting abandoned work.
 
 Ten serial trials, 80 seconds. Controller alarm and engine deadlines include
 recovery inspection (up to 1s) and drop (3s). A timeout may leave a branch.

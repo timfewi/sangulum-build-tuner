@@ -473,7 +473,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--engine", type=engine_path, required=True)
     parser.add_argument("--engine-sha256", required=True)
-    parser.add_argument("--backend", choices=BACKENDS, required=True, help="kvm requires an experimental engine")
+    parser.add_argument("--backend", choices=BACKENDS, required=True, help="direct kvm is experimental")
     parser.add_argument("--case", choices=("fresh", "prepared"), required=True)
     parser.add_argument("--builds", type=int, choices=COUNTS, required=True)
     parser.add_argument("--concurrency", type=int, default=2)
