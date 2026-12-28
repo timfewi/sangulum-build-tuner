@@ -96,22 +96,23 @@ private.
 
 ## TinyCC backend traces
 
-The [opt-in driver](../bench/measure_tiny.py) takes the engine executable and
-its expected digest explicitly. See [setup](../README.md#optional-tinycc-backend-traces)
-and the [Firecracker bundle contract](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/firecracker.md).
-Only `directory` and `firecracker` execute workloads. Direct KVM diagnostics
-are experimental. New Firecracker preparations skip the absent keyboard
-controller probe; restored snapshots keep their original boot arguments.
-Check the executable before every CLI call. Require the clean declared Git
-root, commit and archive digest, fixed fixture bytes and reference compiler.
-Directory hashes only executable `tcc` in the private bundle and prepends
-a temporary directory containing just its verified copy to `PATH`.
-Firecracker hashes all six required files. Reject symlinks and recheck
-inputs after cleanup. Use only a new private engine home. Only a valid,
-successful capabilities response reporting
-unavailability skips the case. Its reason can describe hardware or setup.
-Failed requests and malformed replies stop as incomplete. Never switch
-backends or replay a request after [interruption](../README.md#inspect-an-interrupted-trace).
+The [driver](../bench/measure_tiny.py) checks the explicit executable hash
+before every call. Require the clean Git root, commit, archive and fixed
+fixture. Use a new private home and [trusted bundle](../README.md#optional-tinycc-backend-traces).
+Reject linked inputs; recheck after cleanup. Directory stages only a
+verified copy of pinned `tcc` on `PATH`. [Firecracker](https://github.com/timfewi/sanguis-engine/blob/dcb87b62c7b8fb5c00f8464e35c723311cfdb559/docs/firecracker.md)
+hashes six files. Both require the host compiler. New Firecracker boots
+skip the keyboard controller probe; restores keep the original arguments.
+
+Use one [experimental engine](../README.md#experimental-direct-linux-kvm)
+for [both backends](../README.md#single-host-tinycc-comparison), separate
+from the tuning pin. Direct `kvm` hashes `mkfs`, `kernel` and `initrd` only;
+probes check guest TinyCC. Require `experimental: true` and
+`kvm-x86_64-linux-full-v1` even when unavailable. Match named KVM snapshots
+to that format and the SHA-256 of the trimmed local Linux boot ID.
+Only valid, successful capabilities with `available: false` skip.
+Incompatible CLIs fail. Never switch backends or retry an
+[interrupted request](../README.md#inspect-an-interrupted-trace).
 
 Pass the same fixture as literal `sh -ec` argv. Fresh targets build during
 independent imports. Prepared targets start from one base built for 41;

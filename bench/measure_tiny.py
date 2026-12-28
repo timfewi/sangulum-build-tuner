@@ -22,7 +22,13 @@ from tune import save
 FIXTURE = "d9515881ebdd0cf84a90fc251032d2caca35ffad5755e081e3bc59d5fbce20df"
 TCC = "9d49c20e1a050937b4d2aa85312f58990c6f658fde623dcb8fc9dcc29677e901"
 SHA = re.compile("[0-9a-f]{64}")
-BACKENDS = ("directory", "firecracker")
+UUID = re.compile("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+KVM_FORMAT = "kvm-x86_64-linux-full-v1"
+BACKENDS = {
+    "directory": ("tcc",),
+    "firecracker": ("tcc", "kernel", "initrd", "mkfs", "setpriv", "firecracker"),
+    "kvm": ("mkfs", "kernel", "initrd"),
+}
 COUNTS = (1, 2, 4, 8)
 PROBE = r'''result=0
 ./tiny || result=$?
@@ -60,20 +66,39 @@ def capabilities(data, backend):
         for k in ("memory_snapshot", "process_resume", "hardware_isolation")
     ), "Incompatible backend capabilities")
     if data["operation"] == "capabilities":
-        require(isinstance(data["reason"], str) and data["reason"], "Missing availability reason")
+        require(isinstance(data.get("reason"), str) and data["reason"].strip(), "Missing availability reason")
+        if backend == "kvm":
+            require(data.get("experimental") is True and data.get("format") == KVM_FORMAT,
+                    "Incompatible experimental KVM backend")
+            require(all(data.get(k) is None for k in ("run", "vm", "work")),
+                    "Invalid KVM capability response")
         if data["available"] is False:
             raise Unavailable(data["reason"])
         require(data["available"] is True, "Invalid availability")
 
 
+def host_boot_sha256():
+    boot = Path("/proc/sys/kernel/random/boot_id").read_bytes().strip()
+    require(UUID.fullmatch(boot.decode("ascii")), "Invalid Linux boot ID")
+    return hashlib.sha256(boot).hexdigest()
+
+
 def check_vm(obj, bundle, previous):
     """Guest paths are opaque. Only run log paths belong to the host."""
     vm = obj["vm"]
+    direct = obj["backend"] == "kvm"
+    if direct:
+        require(isinstance(vm.get("generation"), str) and UUID.fullmatch(vm["generation"])
+                and UUID.fullmatch(obj["id"]), "Invalid KVM identity")
+        require(vm.get("host_boot_sha256") == host_boot_sha256()
+                and (previous is None or previous["vm"]["host_boot_sha256"] == vm["host_boot_sha256"]),
+                "KVM host boot mismatch")
     require(obj["workspace_path"] == "/data/workspace"
             and obj["env"]["SANGUIS_INSTANCE_ID"] == obj["id"] and vm["stopped"] is True
             and isinstance(vm["generation"], str) and vm["generation"]
             and integer(vm["sequence"]) and vm["sequence"] > 0
-            and vm["memory_mib"] == 96 and vm["format"] == "fc-1.19.0-v13-full-x86_64",
+            and integer(vm["memory_mib"]) and vm["memory_mib"] == 96
+            and vm["format"] == (KVM_FORMAT if direct else "fc-1.19.0-v13-full-x86_64"),
             "Invalid guest identity or snapshot")
     hashes = ("state_sha256", "ram_sha256", "disk_sha256")
     require(all(SHA.fullmatch(vm[k]) for k in hashes)
@@ -83,8 +108,9 @@ def check_vm(obj, bundle, previous):
         require(vm["sequence"] == 1, "Wrong boot sequence")
         return
     old = previous["vm"]
-    if obj["operation"] == "inspect":
-        require(vm == old, "Parent snapshot changed")
+    require(obj["backend"] == previous["backend"], "Snapshot backend changed")
+    if obj["operation"] in ("inspect", "drop"):
+        require(vm == old, "Snapshot changed")
         return
     require(vm["generation"] != old["generation"], "Snapshot generation reused")
     if obj["operation"] == "fork":
@@ -179,15 +205,16 @@ class Trace:
     def bundle(self):
         require(self.args.vm_dir.is_dir() and self.args.vm_dir.stat().st_mode & 0o077 == 0,
                 "Expected a private VM bundle")
-        files = ("tcc",) if self.args.backend == "directory" else (
-            "tcc", "kernel", "initrd", "mkfs", "setpriv", "firecracker",
-        )
+        files = BACKENDS[self.args.backend]
         for name in files:
             path = self.args.vm_dir / name
             require(not path.is_symlink() and path.is_file(), f"Missing trusted bundle file: {name}")
         hashes = {name: digest(self.args.vm_dir / name) for name in files}
-        require(hashes["tcc"] == TCC and os.access(self.args.vm_dir / "tcc", os.X_OK),
-                "Expected the reference TinyCC executable")
+        if self.args.backend == "kvm":
+            require(os.access(self.args.vm_dir / "mkfs", os.X_OK), "Expected executable mkfs")
+        else:
+            require(hashes["tcc"] == TCC and os.access(self.args.vm_dir / "tcc", os.X_OK),
+                    "Expected the reference TinyCC executable")
         return hashes
 
     @contextmanager
@@ -233,10 +260,12 @@ class Trace:
             raise TimeoutError(f"{label} timed out")
         data = envelope(raw["stdout"], operation, raw["exit"])
         require(data["ok"], f"{label} exited {raw['exit']}")
-        if operation == "drop":
+        if operation == "drop" and args.backend != "kvm":
             require(data.get("backend", args.backend) == args.backend, "Wrong backend dropped")
         elif operation not in ("list", "gc"):
             capabilities(data, args.backend)
+        elif args.backend == "kvm":
+            require(data.get("backend", args.backend) == args.backend, "Unexpected cleanup backend")
         self.remaining()
         return data
 
@@ -267,6 +296,10 @@ class Trace:
             require(obj["id"] == previous["id"], "Instance identity changed")
             prior = [{k: run[k] for k in RUN_FIELDS} for run in previous["runs"]]
         history(obj, prior, argv)
+        if self.args.backend == "kvm":
+            require(obj["run"] == (obj["runs"][-1] if obj["runs"] else None)
+                    and (not prior or obj["runs"][:len(prior)] == previous["runs"]),
+                    "Inconsistent KVM run history")
         if self.args.backend != "directory":
             check_vm(obj, self.hashes, previous)
         else:
@@ -278,7 +311,7 @@ class Trace:
                 require(obj["workspace_path"] == previous["workspace_path"], "Workspace changed")
         if argv:
             check_result(obj, 0, 0, None)
-            expected = probe_output(obj, value, self.hashes["tcc"]) if probe else f"result={value}\n".encode()
+            expected = probe_output(obj, value, TCC) if probe else f"result={value}\n".encode()
             verify_logs(self.home, obj["run"], expected, label)
         return obj
 
@@ -296,15 +329,23 @@ class Trace:
             drop = self.call(f"drop-{name}", "drop", name)
             require(drop["id"] == branch["id"] and drop["name"] == name and drop["state"] == "dropped",
                     "Wrong branch dropped")
+            if self.args.backend == "kvm":
+                check_vm(drop, self.hashes, branch)
+                require(drop["runs"] == branch["runs"] and drop["run"] == branch["run"]
+                        and drop["run_ids"] == branch["run_ids"], "Dropped history changed")
         for base in bases:
             name = base["name"]
             preview = self.call(f"preview-{name}", "gc", "--dry-run", "--expire", name)
             require(preview["dry_run"] is True and preview["collected"] == []
                     and base["id"] in preview["candidates"],
                     "Base still referenced")
+            if self.args.backend == "kvm":
+                require(preview["candidates"] == [base["id"]], "Unexpected KVM collection candidates")
             done = self.call(f"collect-{name}", "gc", "--collect", "--expire", name)
             require(done["dry_run"] is False and sorted(done["collected"]) == sorted(preview["candidates"]),
                     "Collection did not match preview")
+            if self.args.backend == "kvm":
+                require(done["candidates"] == preview["candidates"], "KVM collection candidates changed")
         require(self.call("remaining", "list")["objects"] == [], "Objects remain after cleanup")
         pending = self.call("pending", "gc", "--dry-run")
         require(pending["dry_run"] is True and pending["candidates"] == pending["collected"] == [],
@@ -353,6 +394,12 @@ class Trace:
             late = self.object("fork", "late", parent)
             probes.append(self.object("exec", "late", late, 41, True))
         check_identities(bases + probes)
+        if self.args.backend == "kvm":
+            snapshots = bases + forks + probes
+            if prepared:
+                snapshots.extend([*built, late])
+            require(len({o["vm"]["generation"] for o in snapshots}) == len(snapshots),
+                    "Reused KVM generation")
         self.result["samples"] = [
             {"value": value, "id": obj["id"], "verified_ns": t, "operation_ns": obj["duration_ns"],
              "command_ns": obj["run"]["duration_ns"], "copy_mode": obj["copy_mode"],
@@ -377,10 +424,13 @@ class Trace:
             self.script = fixture.decode()
             self.hashes = self.bundle()
             self.archive = self.source()
-            save(self.directory / "inputs.json", {
+            inputs = {
                 "rev": self.args.rev, "archive_sha256": self.archive, "engine_sha256": self.args.engine_sha256,
                 "bundle": self.hashes, "fixture_sha256": FIXTURE, "driver_sha256": digest(Path(__file__)),
-            })
+            }
+            if self.args.backend == "kvm":
+                inputs["expected_guest_tcc_sha256"] = TCC
+            save(self.directory / "inputs.json", inputs)
             self.call("capabilities", "capabilities")
             with self.compiler_path():
                 self.result["preflight_ns"] = self.elapsed()
@@ -423,7 +473,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--engine", type=engine_path, required=True)
     parser.add_argument("--engine-sha256", required=True)
-    parser.add_argument("--backend", choices=BACKENDS, required=True)
+    parser.add_argument("--backend", choices=BACKENDS, required=True, help="kvm requires an experimental engine")
     parser.add_argument("--case", choices=("fresh", "prepared"), required=True)
     parser.add_argument("--builds", type=int, choices=COUNTS, required=True)
     parser.add_argument("--concurrency", type=int, default=2)

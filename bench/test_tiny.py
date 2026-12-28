@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import tempfile
@@ -6,16 +7,18 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import UUID
 
 from measure_tiny import (
-    Trace, capabilities, check_identities, check_overlap, check_vm, digest, peak_overlap,
-    probe_output, verify_logs,
+    PROBE, TCC, Trace, capabilities, check_identities, check_overlap, check_vm, digest,
+    host_boot_sha256, peak_overlap, probe_output, verify_logs,
 )
 from metrics import sample_disk, scan_home, scope_snapshot
 
 
 FLAGS = dict(filesystem_snapshot=True, memory_snapshot=True, process_resume=True, hardware_isolation=True)
 AVAILABLE = dict(operation="capabilities", backend="firecracker", available=True, reason="ready", capabilities=FLAGS)
+KVM = dict(AVAILABLE, backend="kvm", experimental=True, format="kvm-x86_64-linux-full-v1")
 BUNDLE = {"kernel": "a" * 64, "initrd": "b" * 64}
 
 
@@ -36,6 +39,13 @@ def snapshot(name, operation, sequence):
                "kernel_sha256": BUNDLE["kernel"], "initrd_sha256": BUNDLE["initrd"],
                "state_sha256": "c" * 64, "ram_sha256": "d" * 64, "disk_sha256": "e" * 64},
     }
+
+
+def kvm_snapshot(instance, operation, sequence, generation):
+    obj = snapshot(str(UUID(int=instance)), operation, sequence)
+    obj["backend"] = "kvm"
+    obj["vm"].update(format=KVM["format"], host_boot_sha256="f" * 64, generation=str(UUID(int=generation)))
+    return obj
 
 
 class TinyChecks(unittest.TestCase):
@@ -60,7 +70,13 @@ class TinyChecks(unittest.TestCase):
                 patch.object(self.trace, "source", return_value="0" * 64), \
                 patch("measure_tiny.command", side_effect=replies) as launch:
             self.trace.run()
-        return json.loads((self.root / "result.json").read_text()), [c.args[0] for c in launch.call_args_list]
+        result = json.loads((self.trace.directory / "result.json").read_text())
+        return result, [c.args[0] for c in launch.call_args_list]
+
+    def simulate_kvm(self, *replies):
+        self.trace.args.backend = "kvm"
+        self.trace = Trace(self.trace.args, Path(tempfile.mkdtemp(dir=self.root)))
+        return self.simulate(*replies)
 
     def test_unavailable_stops_at_explicit_probe(self):
         self.trace.args.sample_disk_ms = 10
@@ -71,6 +87,34 @@ class TinyChecks(unittest.TestCase):
         self.assertEqual((result["scope_status"], result["disk"]), ("disabled", None))
         self.assertEqual((result["status"], result["reason"]), ("skipped", "no KVM"))
         self.assertEqual(calls, [[self.trace.args.engine, "capabilities", "--backend", "firecracker", "--json"]])
+
+    def test_only_supported_kvm_unavailability_skips(self):
+        unavailable = dict(KVM, available=False, reason="no device")
+        with patch("measure_tiny.host_boot_sha256") as boot:
+            result, calls = self.simulate_kvm(reply(unavailable))
+        boot.assert_not_called()
+        self.assertEqual((result["status"], result["reason"]), ("skipped", "no device"))
+        self.assertEqual(calls, [[self.trace.args.engine, "capabilities", "--backend", "kvm", "--json"]])
+        inputs = json.loads((self.trace.directory / "inputs.json").read_text())
+        self.assertEqual(inputs["expected_guest_tcc_sha256"], TCC)
+        self.assertNotIn("tcc", inputs["bundle"])
+        for bad in (dict(AVAILABLE, backend="kvm", available=False), dict(unavailable, experimental=1),
+                    dict(unavailable, format="fc-1.19.0-v13-full-x86_64"), dict(unavailable, reason=" "),
+                    dict(unavailable, backend="firecracker"), dict(unavailable, available=0),
+                    dict(unavailable, capabilities=dict(FLAGS, process_resume=False)), dict(unavailable, vm={}),
+                    dict(KVM, experimental=False)):
+            with self.subTest(bad=bad):
+                result, calls = self.simulate_kvm(reply(bad))
+                self.assertEqual((result["status"], len(calls)), ("incomplete", 1))
+
+    def test_failed_or_cross_backend_kvm_request_never_falls_back(self):
+        failure = reply({"operation": "prepare", "error": {"code": "kvm_timeout", "message": "failed"}}, 1)
+        for bad in (failure, reply(dict(AVAILABLE, operation="prepare"))):
+            with self.subTest(bad=bad):
+                result, calls = self.simulate_kvm(reply(KVM), bad)
+                self.assertEqual(result["status"], "incomplete")
+                self.assertEqual([c[1] for c in calls], ["capabilities", "prepare"])
+                self.assertTrue(all(c[c.index("--backend") + 1] == "kvm" for c in calls))
 
     def test_scope_keeps_zero_distinct_from_missing_and_rejects_children(self):
         readings = {"cgroup": "0::/user.slice/run-test.scope", "cgroup.procs": str(os.getpid()),
@@ -268,6 +312,30 @@ class TinyChecks(unittest.TestCase):
             self.trace.args.backend = "firecracker"
             self.assertEqual(set(self.trace.bundle()), {"tcc", "kernel", "initrd", "mkfs", "setpriv", "firecracker"})
 
+    def test_kvm_requires_only_the_three_boot_files(self):
+        self.trace.args.backend = "kvm"
+        files = ("mkfs", "kernel", "initrd")
+        for name in files:
+            path = self.root / name
+            with self.assertRaisesRegex(ValueError, name):
+                self.trace.bundle()
+            path.symlink_to(self.fixture)
+            with self.assertRaisesRegex(ValueError, name):
+                self.trace.bundle()
+            path.unlink()
+            path.write_bytes(name.encode())
+        with self.assertRaisesRegex(ValueError, "executable mkfs"):
+            self.trace.bundle()
+        (self.root / "mkfs").chmod(0o500)
+        expected = {name: digest(self.root / name) for name in files}
+        self.assertEqual(self.trace.bundle(), expected)
+        for name in ("firecracker", "setpriv", "tcc"):
+            (self.root / name).write_bytes(b"unused")
+        self.assertEqual(self.trace.bundle(), expected)
+        self.trace.args.backend = "firecracker"
+        with self.assertRaisesRegex(ValueError, "TinyCC"):
+            self.trace.bundle()
+
     def test_directory_rejects_missing_linked_nonexecutable_and_public_inputs(self):
         self.trace.args.backend = "directory"
         compiler = self.root / "tcc"
@@ -338,6 +406,58 @@ class TinyChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_vm(child | {"env": parent["env"]}, BUNDLE, parent)
 
+    def test_host_boot_hash_uses_only_the_trimmed_canonical_id(self):
+        boot = str(UUID(int=123)).encode()
+        with patch.object(Path, "read_bytes", return_value=b" " + boot + b"\n"):
+            self.assertEqual(host_boot_sha256(), hashlib.sha256(boot).hexdigest())
+        with patch.object(Path, "read_bytes", return_value=b"malformed"), self.assertRaises(ValueError):
+            host_boot_sha256()
+
+    @patch("measure_tiny.host_boot_sha256", return_value="f" * 64)
+    def test_kvm_snapshot_is_bound_to_the_host_and_lineage(self, boot):
+        parent = kvm_snapshot(1, "prepare", 1, 10)
+        child = kvm_snapshot(2, "fork", 1, 11)
+        resumed = kvm_snapshot(2, "exec", 2, 12)
+        for obj, prior in ((parent, None), (child, parent), (resumed, child)):
+            check_vm(obj, BUNDLE, prior)
+            for change in ({"format": "fc-1.19.0-v13-full-x86_64"}, {"host_boot_sha256": "0" * 64},
+                           {"host_boot_sha256": None}, {"kernel_sha256": "c" * 64}, {"sequence": True},
+                           {"generation": "bad"}, {"stopped": False}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    check_vm(obj | {"vm": obj["vm"] | change}, BUNDLE, prior)
+        with self.assertRaisesRegex(ValueError, "generation"):
+            check_vm(kvm_snapshot(2, "exec", 2, 11), BUNDLE, child)
+        boot.return_value = "0" * 64
+        with self.assertRaisesRegex(ValueError, "host boot"):
+            check_vm(resumed | {"vm": resumed["vm"] | {"host_boot_sha256": boot.return_value}}, BUNDLE, child)
+
+    @patch("measure_tiny.host_boot_sha256", return_value="f" * 64)
+    def test_kvm_probe_verifies_guest_compiler_and_instance_without_host_tcc(self, _boot):
+        self.trace.args.backend = "kvm"
+        self.trace.hashes = BUNDLE | {"mkfs": "c" * 64}
+        self.trace.archive = "d" * 64
+        branch = kvm_snapshot(2, "fork", 1, 11) | {"parent_id": str(UUID(int=1)), "runs": []}
+        obj = kvm_snapshot(2, "exec", 2, 12)
+        out, err = self.trace.home / "out", self.trace.home / "err"
+        err.write_bytes(b"")
+        run = dict(run_id="probe", argv=["sh", "-ec", PROBE, "probe", "kvm"], result="success",
+                   exit_code=0, started_at_ns=1, finished_at_ns=2, duration_ns=1, stdout_path=str(out),
+                   stderr_path=str(err), stderr_sha256=digest(err))
+        obj.update(name="b42", kind="branch", state="ready", source_mode="git_archive", copy_mode="full",
+                   revision=self.trace.args.rev, archive_sha256=self.trace.archive, parent_id=branch["parent_id"],
+                   duration_ns=2, run_ids=["probe"], runs=[run], run=run)
+        expected = f"result=42\ntcc={TCC}\ninstance={obj['id']} sequence=2\n{obj['id']}\n"
+        with patch.object(self.trace, "call", return_value=obj):
+            out.write_text(expected)
+            run["stdout_sha256"] = digest(out)
+            self.trace.object("exec", "b42", branch, 42, True)
+            for wrong in (expected.replace(TCC, "c" * 64), expected.replace("sequence=2", "sequence=1"),
+                          expected.replace(obj["id"], branch["parent_id"])):
+                out.write_text(wrong)
+                run["stdout_sha256"] = digest(out)
+                with self.assertRaisesRegex(ValueError, "Incorrect stdout"):
+                    self.trace.object("exec", "b42", branch, 42, True)
+
     def test_private_identity_cannot_alias_a_sibling(self):
         first = snapshot("one", "exec", 2) | {"run_ids": ["one"]}
         second = snapshot("two", "exec", 2) | {"run_ids": ["two"]}
@@ -377,3 +497,10 @@ class TinyChecks(unittest.TestCase):
         with patch.object(self.trace, "call", side_effect=[preview, {"dry_run": False, "collected": ["id"]}]), \
                 self.assertRaisesRegex(ValueError, "preview"):
             self.trace.cleanup([], [{"name": "parent", "id": "id"}])
+
+    def test_kvm_rejects_unexpected_gc_inputs_before_collecting(self):
+        self.trace.args.backend = "kvm"
+        preview = {"dry_run": True, "candidates": ["id", "other"], "collected": []}
+        with patch.object(self.trace, "call", return_value=preview) as call, self.assertRaisesRegex(ValueError, "candidates"):
+            self.trace.cleanup([], [{"name": "parent", "id": "id"}])
+        call.assert_called_once()

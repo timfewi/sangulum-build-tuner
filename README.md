@@ -427,9 +427,10 @@ and no net figure. Partial evidence and interrupted state may remain.
 ## Optional TinyCC backend traces
 
 The [local driver](bench/measure_tiny.py) runs the same small static x86-64
-build on `directory` or `firecracker` using the pinned engine from
-[setup](#build-from-clean-clones). Ordinary `tune` still uses directory
-forks and defaults to offline. It needs neither a VM bundle nor KVM.
+build on `directory` or `firecracker` with the [pinned engine](#build-from-clean-clones).
+For `--backend kvm`, use the [experimental engine and matched comparison](#experimental-direct-linux-kvm).
+Ordinary `tune` uses directory forks and defaults to offline. It needs
+neither a VM bundle nor KVM.
 
 Use trusted local inputs on Linux x86-64. From the tuner root in Bash,
 export the pinned engine sources and make one clean input clone:
@@ -473,6 +474,8 @@ in `$results/source`. Use the full bundle with `tcc`, `kernel`, `initrd`,
 `mkfs`, `setpriv` and `firecracker`, its host tool closures and read/write
 KVM access. Required files must be regular files, not symlinks.
 
+For all three backends:
+
 - `fresh` builds each target during a new `prepare`. `prepared` builds a
   common parent first, forks all siblings, then rebuilds on each with `exec`.
   Each target has a different expected exit value. Separate probes rerun
@@ -504,13 +507,16 @@ Both monitoring flags are optional and off by default:
   Check `samples`, `races`, `scan_ns` and `thread_cpu_ns` in `disk`. Scans
   are non-atomic, can miss short spikes or count shared extents repeatedly,
   and cost time and CPU within the budget. This is neither a physical peak
-  nor unique storage. Omit both flags for a matched overhead control.
+  nor unique storage. Omit just this flag to check the effect of disk sampling.
 
 Keep the printed directory private. In `inputs.json`, `rev` and
 `archive_sha256` identify the clean workload imported from `--source`;
 `driver_sha256` identifies the local benchmark script. The engine and build
 fixture have separate hashes. `bundle` records only `tcc` for directory,
-all six files for Firecracker. In `result.json`, `first_correct_ns`
+six files for Firecracker or three for direct KVM. For KVM,
+`expected_guest_tcc_sha256` is the compiler pin, not a host file reading.
+Each product probe must report that digest from inside the guest, along
+with the expected instance, hostname and sequence. In `result.json`, `first_correct_ns`
 includes preflight and any parent preparation up to the first verified target
 log. `batch_ns` excludes those initial costs but includes the prepared forks.
 Use `elapsed_ns` for the whole run through probes, drops, collection and
@@ -519,6 +525,122 @@ engine storage after building, verification and cleanup respectively. They
 do not measure peak disk use. Compare complete cases only, with identical
 inputs, case, count, concurrency and monitoring settings. See the
 [measurement limits](.tabula/engine.md#tinycc-backend-traces).
+
+### Experimental direct Linux KVM
+
+The [experimental CLI v1](https://github.com/timfewi/sanguis-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/docs/cli-v1.md#experimental-kvm-backend)
+provides a direct monitor alongside Firecracker. The supported pin
+`dcb87b62` lacks this backend. Passing it to `--backend kvm` is an error
+(1), not a hardware skip. Only a compatible, successful capability reply
+with `experimental: true`, `format: "kvm-x86_64-linux-full-v1"` and
+`available: false` skips (77). Each named KVM snapshot must match this
+format and the SHA-256 of the trimmed local Linux boot ID.
+
+Use the **same experimental executable** for both sides. From the tuner
+root in the [development shell](#development), use Bash, a full sibling
+`../engine` clone, Linux x86-64 KVM headers, read/write `/dev/kvm` access
+and a systemd user session with cgroup v2. Keep the driver in the current
+checkout; the older, clean tuner commit below is only the guest input.
+The [original fixture](https://github.com/timfewi/sanguis-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/fixtures/tiny/build.sh)
+compiles and runs a static C program, not the tuner. The driver requires
+the fixture's exact bytes, including the final newline.
+
+```sh
+set -euo pipefail
+mkdir -p "$HOME/scratch"
+results=$(mktemp -d "$HOME/scratch/work.XXXXXXXX")
+engine_rev=46fcbe20dd0658d94a6a01b0d3f19feec482c197
+rev=b3eeddf6da058fcc32282bfa2958ab8748710efc
+git --no-replace-objects -C ../engine archive --prefix=source/ "$engine_rev" | tar -xf - -C "$results"
+git clone --local --no-hardlinks --no-checkout . "$results/input"
+git -C "$results/input" checkout --detach "$rev"
+engine="$results/engine"
+(cd "$results/source" && BLOOD_DB="$results/db" blood --frozen build --release -o "$engine")
+expected=$(sha256sum < "$engine")
+sha256sum "$engine" bench/measure_tiny.py "$results/source/fixtures/tiny/build.sh"
+```
+
+Follow the [pinned image setup](https://github.com/timfewi/sanguis-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/docs/firecracker.md#local-setup)
+in `$results/source` to obtain the kernel, Firecracker 1.19.0 and locked
+tools. Set `KERNEL`, `FC`, `BUSYBOX`, `TCC`, `MKFS` and `SETPRIV` to their
+absolute paths. Use that revision's [guest packer](https://github.com/timfewi/sanguis-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/guest/setup.py)
+for both bundles:
+
+```sh
+pack="$results/source/guest/setup.py"
+guest=(--kernel "$KERNEL" --busybox "$BUSYBOX" --tcc "$TCC" --mkfs "$MKFS")
+python3 -B "$pack" --backend kvm --out "$results/kvm" "${guest[@]}"
+python3 -B "$pack" --backend firecracker --out "$results/firecracker" "${guest[@]}" \
+  --firecracker "$FC" --setpriv "$SETPRIV"
+```
+
+Direct KVM hashes only `kernel`, `initrd` and executable `mkfs`, even in
+a full bundle. TinyCC is inside the initrd. Keep the host `mkfs.ext4`
+dynamic loader and shared libraries available, including its Nix store
+closure. Copying the formatter alone can produce “No such file or directory”.
+Direct KVM also needs `memfd_create` and access to `/proc` file descriptors.
+
+Run each case in a fresh private scope. The first backend alternates by
+pair. The last two pairs keep scope counters but omit the disk sampler.
+
+```sh
+backends=(firecracker kvm)
+pair() {
+  local mode=$1 count=$2 backend
+  shift 2
+  for backend in "${backends[@]}"; do
+    systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s \
+      -p CPUQuota=200% -p MemoryMax=1G -p MemorySwapMax=0 -- \
+      python3 -B bench/measure_tiny.py --engine "$engine" --engine-sha256 "${expected%% *}" \
+        --backend "$backend" --vm-dir "$results/$backend" --fixture "$results/source/fixtures/tiny/build.sh" \
+        --source "$results/input" --rev "$rev" --output "$results" \
+        --case "$mode" --builds "$count" --concurrency 2 --seconds 80 --scope-counters "$@"
+  done
+  backends=("${backends[1]}" "${backends[0]}")
+}
+for job in fresh:1 prepared:1 prepared:2 fresh:2 fresh:4 prepared:4 prepared:8 fresh:8; do
+  pair "${job%:*}" "${job#*:}" --sample-disk-ms 20
+done
+pair fresh 8
+pair prepared 8
+```
+
+### Single-host TinyCC comparison
+
+**Direct KVM was slower to the first verified result and to completion
+in all eight pairs on this host.** All 60 targets passed (404 CLI calls).
+Each cell is **Firecracker / direct KVM**, one run each, at most two
+clients, two CPUs of quota, 1 GiB memory and no swap. First includes setup
+through the first checked build log; total includes separate product probes
+and cleanup. CPU is private scope time. Peak memory includes file cache.
+Disk is the largest sampled engine-home allocation (20 ms between scans);
+reflinks can count shared extents more than once.
+
+| Case     | Targets |   First (s) |   Total (s) |       CPU (s) |      Peak (MiB) |      Disk (MiB) |
+| -------- | ------: | ----------: | ----------: | ------------: | --------------: | --------------: |
+| fresh    |       1 | 0.61 / 0.74 | 1.36 / 1.66 |   1.19 / 1.46 |   404.8 / 500.9 |   302.8 / 302.8 |
+| fresh    |       2 | 0.62 / 0.75 | 1.44 / 1.74 |   2.17 / 2.70 |   771.1 / 985.0 |   605.6 / 605.7 |
+| fresh    |       4 | 0.59 / 0.75 | 2.71 / 3.33 |   4.25 / 5.42 | 1024.0 / 1024.0 | 1009.3 / 1009.5 |
+| fresh    |       8 | 0.61 / 0.75 | 6.06 / 7.21 |  9.90 / 12.25 | 1024.0 / 1024.0 | 1816.8 / 1817.1 |
+| prepared |       1 | 1.24 / 1.52 | 2.50 / 3.11 |   2.29 / 2.87 |   532.4 / 630.4 |   403.7 / 403.8 |
+| prepared |       2 | 1.22 / 1.55 | 2.53 / 3.17 |   3.20 / 4.10 |   661.8 / 857.2 |   504.7 / 504.8 |
+| prepared |       4 | 1.43 / 1.86 | 3.67 / 4.77 |   5.19 / 6.80 |  919.6 / 1024.0 |   706.6 / 706.7 |
+| prepared |       8 | 2.01 / 2.36 | 6.59 / 8.30 | 10.61 / 13.59 | 1024.0 / 1024.0 | 1110.3 / 1110.5 |
+
+At eight targets both backends reached the memory limit and reclaimed
+pages. Without disk sampling, totals were 6.13 / 7.27 s fresh and
+6.76 / 8.35 s prepared. Sampled runs used 0.36–0.56 s more CPU but
+finished slightly earlier. Single pairs cannot isolate sampler overhead.
+All 20 runs completed with no OOM events and zero engine-home bytes
+retained after collection.
+
+Every row and control used driver SHA-256
+`3c5ffff42f83a388dd9c09a677e99e6af2e84b68080fd7a71e91d10282edb291`
+and engine SHA-256
+`e91bcf23cd8695eda3b97563a9643eef39175f6a712cdd134b046298a54bba6a`.
+Record your own build digest: the development shell's library search
+path can change the binary. This workload does not test directory command
+supervision or shared-build lifetime after a client exits.
 
 ### Inspect an interrupted trace
 
