@@ -3,21 +3,19 @@
 Update `ENGINE_REVISION` and `ENGINE_ARCHIVE_SHA256` in the
 [CLI client](../bench/engine.py) together with the [benchmark export](../README.md#export-the-pinned-engine-for-benchmarks),
 [setup links](../README.md#build-from-clean-clones)
-and [CLI reference](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/cli-v1.md).
+and [CLI reference](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/cli-v1.md).
 [Tuning](../bench/tune.py) records the commit as `engine_target`;
 the [M3 driver](../bench/measure_m3.py) uses `reference`. Neither proves
 the origin of a supplied binary.
 
 ## Portable build
 
-The [Linux builder](../bench/build_linux.py) prints the pin with
-`--engine-revision`. It disables replacement objects, sets `tar.umask=0002`
-only for `git archive` and checks the tar commit ID and SHA-256 before
-extraction. It prints archive and binary digests. Both release builds
-use the same tools with separate
-[private compiler state](../bench/baseline.py). Ordinary tuning uses literal
-commands, never a named recipe. Only the M3 benchmark requires the
-engine's pinned shell and `SANGUIS_BLOOD_V1_PATH`.
+The [builder](../bench/build_linux.py) prints the pin with `--engine-revision`.
+It disables replacements, sets `tar.umask=0002` only for `git archive` and
+checks commit ID and SHA-256 before extraction. Both builds use the same
+tools with separate [compiler state](../bench/baseline.py). Use the printed
+engine binary digest for release benchmarks. Only M3 needs a named recipe,
+the engine shell and `SANGUIS_BLOOD_V1_PATH`.
 
 ## Replay and retention
 
@@ -39,49 +37,51 @@ before `gc --collect`. Named bases require `--expire`; see the
 
 ## Tuner release benchmark
 
-The [opt-in driver](../bench/measure_tuner.py) uses the directory CLI v1
-with an explicit executable and digest. See [clean-clone commands](../README.md#optional-tuner-release-benchmark).
-Check the digest before each request. Require a clean source at the full
-commit, match the engine archive, and recheck inputs at the end. Use the
-[client](../bench/engine.py) to validate independent roots, history and
-literal commands. A shared-build record cannot stand in for an execution.
+The [driver](../bench/measure_tuner.py) checks the directory CLI digest
+per call, the [clean commit](../README.md#optional-tuner-release-benchmark)
+against the imported archive and all inputs again at the end. The
+[client](../bench/engine.py) checks private roots, history and literal
+commands. Reject shared work.
 
-Fresh cases import a base per target up front. Prepared cases run
-[setup](../bench/prepare.py) in place once and verify the original. Fork
-only the current wave. Change one title per index; check the resulting
-bytes, exact [test names and help text](../bench/workload.py), log hashes
-and distinct products. Check base workspace and private-root metadata for
-writes after each wave. A failed check stops admission and disposal. Keep
-the raw replies, copied logs and remaining home for inspection.
+Only [budgeted waves](../README.md#budgeted-release-waves) use the pinned
+CLI's `limits`. Older CLIs without it fail preflight.
+`admission_plan` sizes waves separately from command charges. Only an
+eight-edit auto batch favors one prepared slot over two fresh slots.
+Start disabled and idle. Set the selected policy and read it back.
+`check_limits` requires positive usage while enabled, verifies types and
+idle counters, and rounds disk usage up to MiB to check width.
+Require full width before each wave; check idle again
+before disposal. Save each reply separately. Never retry or clear on error.
 
-Only verified successes are disposable. Drop the checked branches together
-at the end or after each wave. Require the exact three execution input IDs
-per branch in the GC preview and receipt. Expire checked bases individually;
-finish with empty inventory and preview. GC acts on the entire home and a
-preview does not lock its candidates. Never share this home.
+Fresh imports a base per edit up front. Prepared runs [setup](../bench/prepare.py)
+in place once and verifies the original. Fork one wave, change one title
+per index, verify bytes, distinct products, [tests and help](../bench/workload.py)
+and log hashes. Check base workspace and root metadata after each wave.
+Drop only verified branches at wave or batch end. Match exactly three input
+IDs per branch in GC preview and receipt. Expire bases individually. GC
+previews do not lock candidates; never share the home. Only after empty
+inventory and preview, input recheck and idle policy check, clear limits
+and verify disabled. Keep partial evidence and state on failure.
 
-Both wall clocks start before preflight. `first_checked_ns` ends at the
-earliest individually verified product, before the wave barrier. `elapsed_ns`
-includes disposal and input rechecks, excluding the final report write.
-Edits use monotonic wall time; build, test and probe durations
-come from the engine (setup uses child wall time). Parallel build intervals
-must overlap; their sum is not wall time. `wait4` CLI CPU includes waited
-children; controller CPU excludes separate Git processes. Optional Linux v2
-[scope readings](../bench/metrics.py) cover a transient scope with only
-the controller at sampling.
-Subtract CPU and reclaimed-page counters, not the peak including startup
-and file cache. Missing readings are null.
+`first_checked_ns` starts before preflight and stops at the first verified
+product before the barrier. `elapsed_ns` includes cleanup, excluding final
+report writing. Edits use monotonic time; build, test and probe durations
+come from the engine (child wall time for setup).
+Parallel engine build intervals must overlap; never sum
+them as wall time. `wait4` includes waited children; controller CPU excludes
+Git. Optional [scope readings](../bench/metrics.py) need an exclusive scope.
+Subtract CPU and reclaim counters, not peak memory including startup and
+cache. Missing readings are null.
 
 `ready_bytes`, wave `checked_bytes`, `dropped_bytes`, `collected_bytes` and
 final `retained_bytes` sample [allocated blocks](../bench/baseline.py) in
-the engine home only. Reflinks may count repeatedly and peaks between scans
-are unknown. These are individual observations on a shared host. The
-[guards](../bench/test_tuner.py) cover evidence, timing, privacy and disposal.
+the engine home only. Samples can miss peaks and count reflinks repeatedly.
+See [guards](../bench/test_tuner.py).
 
 ## Optional M3 measurement
 
 The [driver](../bench/measure_m3.py) uses the
-[published recipe](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/cli-v1.md#optional-shared-builds)
+[published recipe](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/cli-v1.md#optional-shared-builds)
 on committed [tiny](../fixtures/tiny/src/main.blood). Check the supplied
 engine digest throughout. Compare two observed executions with either a
 concurrent build and join or a cold build and hit. The parallel baseline
@@ -102,7 +102,7 @@ The [driver](../bench/measure_tiny.py) checks the explicit executable hash
 before every call. Require the clean Git root, commit, archive and fixed
 fixture. Use a new private home and [trusted bundle](../README.md#optional-tinycc-backend-traces).
 Reject linked inputs; recheck after cleanup. Directory stages only a
-verified copy of pinned `tcc` on `PATH`. [Firecracker](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/firecracker.md)
+verified copy of pinned `tcc` on `PATH`. [Firecracker](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/firecracker.md)
 hashes six files. Both require the host compiler. New Firecracker boots
 skip the keyboard controller probe; restores keep the original arguments.
 

@@ -4,7 +4,7 @@ A personal agent that tunes its own Blood build on one Linux machine. It
 tries worker counts on fresh directory forks and recommends a change only
 when three new comparisons agree. It never writes settings to your project.
 
-Supported engine: [c32d07c2684e3734f36981ee8da5e40cb5a7dc60](https://github.com/timfewi/sanguis-engine/tree/c32d07c2684e3734f36981ee8da5e40cb5a7dc60).
+Supported engine: [073342bbb8790d8dc8f3ffc0f2406c4634e7b17a](https://github.com/timfewi/sanguis-engine/tree/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a).
 After [setup](#build-from-clean-clones), run:
 
 ```sh
@@ -69,10 +69,12 @@ that Git command only, so local mode settings cannot change the tar digest.
 It checks the embedded commit ID and pinned SHA-256 before extraction.
 Use a clone without local or global attributes that alter the export.
 Both release builds run offline with `--frozen`. The builder prints the
-archive and binary digests. The tuner uses `DEVENV_ROOT` to locate its
-Python runner even outside devenv. Keep the
-checkout, binaries and exports together. An independently supplied engine
-path is checked for stability by hash; the CLI does not attest its source.
+archive and binary digests. Record the engine binary digest for benchmarks:
+building the same source directly in another shell can change the linked
+executable. The tuner uses `DEVENV_ROOT` to locate its Python runner even
+outside devenv. Keep the checkout, binaries and exports together. An
+independently supplied engine path is checked for stability by hash; the
+CLI does not attest its source.
 
 ## Tune the local build
 
@@ -85,7 +87,7 @@ devenv shell -- just start tune --engine "$PWD/../sanguis-engine/build/sanguis"
 
 `sanguis tune` takes an absolute engine executable via `--engine` or
 `SANGUIS_ENGINE`. Both projects normally build `sanguis`. The tuner runs the local
-[engine CLI v1](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/cli-v1.md)
+[engine CLI v1](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/cli-v1.md)
 on trusted inputs. It prepares the unedited tuner once, then compares default
 Blood workers against 2 and 4 on fresh writable forks. Each fork receives
 the same one-file edit, release build, full release tests and output check.
@@ -229,7 +231,7 @@ starts a new experiment from the console.
 
 ## Replay and retention
 
-The supported engine includes the [replay contract](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/cli-v1.md#checkpoints-and-replay-additive-v1-operations)
+The supported engine includes the [replay contract](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/cli-v1.md#checkpoints-and-replay-additive-v1-operations)
 introduced in M2. Check it in a **new** private home with the engine from setup:
 
 ```sh
@@ -324,8 +326,11 @@ outside `engine/` survive engine collection.
 
 ## Optional Tuner release benchmark
 
-From the [clean-clone setup](#build-from-clean-clones), use the tuner root
-and set `TESTED_SHA256` to the **engine** digest recorded at build time.
+From the [clean-clone setup](#build-from-clean-clones), keep
+`SANGUIS_ENGINE` set to `"$RESULTS/bin/engine"`. Set `TESTED_SHA256` to
+the digest the builder printed next to that executable, not the archive
+or tuner digest. From the tuner root, create the clean input once for
+either the unbudgeted or [budgeted](#budgeted-release-waves) runs.
 Use trusted inputs and canonical absolute paths. Each invocation creates a
 private `tuner.*` directory under `RESULTS`, including a new engine home.
 Both disposal modes **permanently retire successful replay inputs**.
@@ -335,6 +340,12 @@ Keep the home exclusive to the benchmark.
 set -eu
 git clone --local --no-hardlinks --no-tags --single-branch . "$RESULTS/input"
 rev=$(git -C "$RESULTS/input" rev-parse HEAD)
+```
+
+For an unbudgeted comparison:
+
+```sh
+set -eu
 for mode in fresh prepared; do
   for disposal in end wave; do
     systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s -- \
@@ -355,14 +366,118 @@ one Blood worker, release builds, five uncached native tests and exact
 `--help` checks. `end` holds verified trials until the last wave; `wave`
 retires them before starting the next.
 
-Compare only `complete` runs (exit 0) with matching `inputs.json`, build
-count and concurrency. Check the per-trial hashes in `result.json`.
+For these unbudgeted runs, compare only `complete` cases (exit 0) with
+matching `inputs.json`, build count and concurrency. Check the per-trial
+hashes in `result.json`.
 `first_checked_ns` includes setup; `elapsed_ns` includes disposal and final
 checks. See [timing and storage limits](.tabula/engine.md#tuner-release-benchmark).
 Keep the directory private. On `incomplete` (exit 1) or interruption, wait
 for locks to clear, then [list the retained objects](#preview-and-clean-expired-data)
 and use `"$engine" inspect NAME --json` before any manual cleanup. Earlier
 waves may already be gone. Start a new case rather than resuming one.
+
+### Budgeted release waves
+
+The supported engine includes [project admission](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/cli-v1.md#project-admission).
+Older binaries without `limits` fail the budgeted preflight before any
+build. Use the engine from the builder and the same `TESTED_SHA256`,
+clean `input` clone, `rev` and `RESULTS` [as above](#optional-tuner-release-benchmark).
+This example selects two prepared slots. In Bash:
+
+```sh
+systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s \
+  -p CPUQuota=200% -p MemoryMax=1G -p MemorySwapMax=0 -- \
+  python3 -B bench/measure_tuner.py \
+    --engine "${SANGUIS_ENGINE:?}" --engine-sha256 "${TESTED_SHA256:?}" \
+    --source "$RESULTS/input" --rev "$rev" --output "$RESULTS" \
+    --case auto --objective batch --builds 4 --concurrency 2 --disposal wave \
+    --cpu 2 --memory-mib 1024 --disk-mib 2560 --seconds 80
+```
+
+Supply all three budgets together as positive decimal integers without
+signs or leading zeros. The maxima are 65,536 CPU units and 1,073,741,824
+MiB each for memory and disk. Budgets require `--disposal wave`. `auto`
+requires budgets; explicit `fresh` and `prepared` can use them without
+switching modes. Without budgets those two modes make no policy requests.
+Only `auto` accepts `--objective`.
+
+The driver tries widths one and two, bounded by the edit count, CPU units
+and `--concurrency`. It takes the widest fit for each mode:
+
+| Mode     | Width | Minimum RAM (MiB) | Minimum project disk (MiB) |
+| -------- | ----: | ----------------: | -------------------------: |
+| fresh    |     1 |               512 |                        896 |
+| fresh    |     2 |               896 |                       1792 |
+| prepared |     1 |               640 |                       1280 |
+| prepared |     2 |              1024 |                       2560 |
+
+`first` favors fresh to avoid preparing the original. `batch` (default)
+chooses fresh for one edit, two edits in one parallel wave, or when only
+fresh fits. At equal widths it otherwise chooses prepared. When two fresh
+slots but only one prepared slot fit, it chooses fresh for four edits and
+**prepared for eight** (`admission.reason: eight_edit_crossover`). The
+eight-edit choice trades a later first result for the chance to recover
+setup time across the batch. If nothing fits, the driver records
+`incomplete` without starting work.
+
+These are single-host estimates for this fixed workload. Each slot budgets
+one CPU and 384 MiB RAM, plus 128 MiB of headroom per fresh case or 256 MiB
+per prepared case. The 256 MiB command write estimate is a minimum. The
+disk floors include retained inputs, captures, overlapping reservations
+and margin. The engine can still refuse work. Use external cgroups and
+filesystem quotas for hard ceilings.
+
+In `result.json`, `admission` records the request, both feasible widths,
+estimates, blocking caps, decision, policy and verified idle snapshots.
+`case` and `concurrency` are the selection. `verified_builds_per_second`
+counts edits over the entire successful case. `--seconds` covers preflight,
+policy checks, setup, all waves, disposal and verified policy removal.
+`scope_cpu_s` and `peak_including_cache_bytes` are null without suitable
+scope counters. `max_observed_bytes` is the largest engine disk reading at
+policy checks, not a continuous peak.
+
+An error stops new work. There is no automatic retry, fallback or cleanup
+after failure. Earlier waves may already be retired. Keep the printed
+directory private. With its `engine/` as `SANGUIS_HOME`, query the same
+binary with `limits --json` before inspecting retained state. A timeout can
+leave live reservations or an enabled policy. Wait for idle before manual
+recovery; never share the home or reuse it for another measurement.
+
+#### Compare two fresh slots with one prepared slot
+
+For this fixed release workload, separate single-host comparisons favored
+fresh at four edits and prepared at eight for total time. Fresh returned
+the first correct result sooner. These observations informed the rule;
+other hosts, filesystems and workloads can differ.
+
+Use the same supported engine, digest and clean input above. In Bash, set
+`BENCH_CPUS` to an available CPU list for `taskset`. Run one profile at a
+time: 1024 MiB RAM and 1792 MiB disk limit prepared width by disk; repeat
+separately with 896 MiB RAM and 2560 MiB disk to limit it by RAM.
+
+```sh
+set -eu
+ram=1024
+disk=1792
+for edits in 4 8; do
+  for mode in fresh prepared prepared fresh fresh prepared; do
+    systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s \
+      -p CPUQuota=200% -p "MemoryMax=${ram}M" -p MemorySwapMax=0 -- \
+      taskset -c "${BENCH_CPUS:?}" python3 -B bench/measure_tuner.py \
+        --engine "${SANGUIS_ENGINE:?}" --engine-sha256 "${TESTED_SHA256:?}" \
+        --source "$RESULTS/input" --rev "$rev" --output "$RESULTS" \
+        --case "$mode" --builds "$edits" --concurrency 2 --disposal wave \
+        --cpu 2 --memory-mib "$ram" --disk-mib "$disk" --seconds 80
+  done
+done
+```
+
+Pair runs 1–2, 3–4 and 5–6 at each edit count. Require matching
+`inputs.json`, edit and product hashes, complete status, and widths two for
+fresh and one for prepared. Compare `elapsed_ns` and `first_checked_ns` within each pair.
+Report all three pairs per count, keeping the profiles separate. To check
+the selector, replace `--case "$mode"` in a single invocation with
+`--case auto --objective batch` or `--case auto --objective first`.
 
 ## Export the pinned engine for benchmarks
 
@@ -378,7 +493,7 @@ pin=$(python3 -B bench/build_linux.py --engine-revision)
   umask 077
   git --no-replace-objects -c tar.umask=0002 -C ../engine archive --format=tar "$pin" > "$results/engine.tar"
   test "$(git get-tar-commit-id < "$results/engine.tar")" = "$pin"
-  printf '%s  %s\n' 7d8fd901e9ff5068a4bc2d143de4eadc4eb27f729ee0b488d0a79c9b19e6768f \
+  printf '%s  %s\n' 7499556c38ced53ea4c8b7fb79600c6e28da48d16b7a6e80ffac99c8a9fa5c5f \
     "$results/engine.tar" | sha256sum -c -
   mkdir "$results/source"
   tar -xf "$results/engine.tar" -C "$results/source"
@@ -388,7 +503,7 @@ pin=$(python3 -B bench/build_linux.py --engine-revision)
 ## Optional M3 shared builds
 
 The separate [benchmark](bench/measure_m3.py) uses the
-[M3 recipe contract](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/cli-v1.md#optional-shared-builds).
+[M3 recipe contract](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/cli-v1.md#optional-shared-builds).
 Ordinary tuning stays offline by default and never enables build sharing.
 [Export the pinned engine](#export-the-pinned-engine-for-benchmarks), then
 use the **engine's** development shell for its `SANGUIS_BLOOD_V1_PATH`,
@@ -487,10 +602,13 @@ The driver checks `tcc` against SHA-256
 `9d49c20e1a050937b4d2aa85312f58990c6f658fde623dcb8fc9dcc29677e901`.
 An existing private full bundle works too: set `SANGUIS_VM_DIR` to it and
 run just the `systemd-run` command. For `--backend firecracker`, follow the
-[image setup](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/firecracker.md#local-setup)
+[image setup](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/firecracker.md#local-setup)
 in `$results/source`. Use the full bundle with `tcc`, `kernel`, `initrd`,
 `mkfs`, `setpriv` and `firecracker`, its host tool closures and read/write
 KVM access. Required files must be regular files, not symlinks.
+For both VM backends, keep state on a local filesystem supporting
+`O_TMPFILE` and `linkat` through `/proc/self/fd`. The capability probe
+does not check the state filesystem.
 
 For all three backends:
 
@@ -546,9 +664,9 @@ inputs, case, count, concurrency and monitoring settings. See the
 
 ### Experimental direct Linux KVM
 
-The [pinned CLI v1](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/cli-v1.md#experimental-kvm-backend)
+The [pinned CLI v1](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/cli-v1.md#experimental-kvm-backend)
 includes an experimental direct monitor. Build with Linux x86-64 KVM
-headers. Use the [guest setup](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/README.md#local-vm-forks)
+headers. Use the [guest setup](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/README.md#local-vm-forks)
 in `$results/source`, then run the TinyCC command above with `--backend kvm`
 and `--vm-dir` pointing to the bundle. An incompatible CLI fails (1).
 Only a compatible, successful capability reply
@@ -684,16 +802,17 @@ with `jq`, inspect just the inventory and run status:
   "$SANGUIS_ENGINE" gc --dry-run --json | jq -e '{dry_run,candidates}'
   if test -n "${TRACE_OBJECT:-}"; then
     "$SANGUIS_ENGINE" inspect "$TRACE_OBJECT" --json |
-      jq -e '{name,backend,state,run_ids,sequence:.vm.sequence,last:(.run | {run_id,result,exit_code})}'
+      jq -e '{name,backend,state,run_ids,sequence:.vm.sequence,generation:.vm.generation,last:(.run | {run_id,result,exit_code})}'
   fi
 )
 ```
 
 Leave `TRACE_OBJECT` unset for the first pass, then set it to a listed name and
-repeat. Check its backend, `run_ids`, latest `run` and, for guests, `vm.sequence`.
+repeat. Check its backend, `run_ids`, latest `run` and, for guests, `vm.sequence`
+and `vm.generation`.
 An interrupted preparation may publish nothing; a lost reply does not prove
 rollback. Preserve the logs before retiring branches or bases. Follow
-[Firecracker recovery](https://github.com/timfewi/sanguis-engine/blob/c32d07c2684e3734f36981ee8da5e40cb5a7dc60/docs/firecracker.md#recovery)
+[VM recovery](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/firecracker.md#recovery)
 and use a new trace for any later measurement.
 
 ## Local baseline

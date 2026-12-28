@@ -1,11 +1,13 @@
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from measure_tuner import Benchmark, TUNER, check_run, check_wave, collect, digest, scope_counters, verify
+from measure_tuner import (Benchmark, MIB, TUNER, admission_plan, check_limits, check_run, check_wave, collect,
+                           digest, parse_args, scope_counters, verify)
 from workload import MAIN, USAGE
 
 
@@ -19,6 +21,124 @@ def suite():
     choices = [{"name": name, "engine": "release", "cached": False, "observation": ran} for name in TUNER.tests]
     return dict(ok=True, release=True, requested_engine="release", exit_code=0, picked=5, executed=5,
                 passed=5, failed=0, skipped=0, refused=0, cached=0, omitted=0, choices=choices)
+
+
+def idle(policy=None, **changes):
+    return dict(enabled=policy is not None, policy=policy, active_slots=0, reserved_cpu=0,
+                reserved_memory_mib=0, reserved_disk_mib=0, observed_bytes=8192,
+                available_width=policy["workers"] if policy else None) | changes
+
+
+class AdmissionTests(unittest.TestCase):
+    def plan(self, **changes):
+        args = dict(case="auto", builds=4, concurrency=4, cpu=4, memory_mib=1024, disk_mib=2560, objective="batch")
+        return admission_plan(SimpleNamespace(**(args | changes)))
+
+    def test_auto_first_and_batch_selection(self):
+        for changes, expected in (
+            ({"builds": 1}, ("fresh", 1)), ({"builds": 2}, ("fresh", 2)),
+            ({"builds": 2, "cpu": 1}, ("prepared", 1)), ({"concurrency": 1}, ("prepared", 1)),
+            ({"builds": 8}, ("prepared", 2)), ({"objective": "first"}, ("fresh", 2)),
+            ({"disk_mib": 2559}, ("fresh", 2)), ({"memory_mib": 1023}, ("fresh", 2)),
+            ({"disk_mib": 1279}, ("fresh", 1)), ({"memory_mib": 511}, (None, 0)),
+        ):
+            with self.subTest(changes=changes):
+                plan = self.plan(**changes)
+                self.assertEqual((plan["chosen_case"], plan["width"]), expected)
+
+    def test_eight_edit_batch_can_trade_two_fresh_slots_for_one_prepared(self):
+        for cap in ({"disk_mib": 1792}, {"memory_mib": 896}):
+            for builds, objective, expected in (
+                (2, "batch", ("fresh", 2, "one_parallel_wave")),
+                (4, "batch", ("fresh", 2, "wider_fresh")),
+                (8, "batch", ("prepared", 1, "eight_edit_crossover")),
+                (8, "first", ("fresh", 2, "first_result")),
+            ):
+                with self.subTest(cap=cap, builds=builds, objective=objective):
+                    plan = self.plan(cpu=2, concurrency=2, builds=builds, objective=objective, **cap)
+                    self.assertEqual(plan["widths"], {"fresh": 2, "prepared": 1})
+                    self.assertEqual((plan["chosen_case"], plan["policy"]["workers"], plan["reason"]), expected)
+        for changes, expected in (
+            ({"case": "fresh", "objective": None, "memory_mib": 896}, ("fresh", 2, "explicit")),
+            ({"disk_mib": 1279}, ("fresh", 1, "fresh_only")),
+            ({"cpu": 1}, ("prepared", 1, "amortize_setup")),
+            ({}, ("prepared", 2, "amortize_setup")),
+            ({"disk_mib": 895}, (None, 0, "insufficient_capacity")),
+        ):
+            with self.subTest(changes=changes):
+                plan = self.plan(builds=8, **changes)
+                self.assertEqual((plan["chosen_case"], plan["width"], plan["reason"]), expected)
+
+    def test_explicit_mode_never_switches_at_capacity_edges(self):
+        for case, width, ram, disk in (("fresh", 1, 512, 896), ("fresh", 2, 896, 1792),
+                                       ("prepared", 1, 640, 1280), ("prepared", 2, 1024, 2560)):
+            for dr, dd in ((0, 0), (-1, 0), (0, -1)):
+                with self.subTest(case=case, ram=ram + dr, disk=disk + dd):
+                    plan = self.plan(case=case, objective=None, memory_mib=ram + dr, disk_mib=disk + dd)
+                    expected = width - int(bool(dr or dd))
+                    self.assertEqual((plan["chosen_case"], plan["width"]), (case if expected else None, expected))
+                    if not expected:
+                        self.assertIsNone(plan["policy"])
+
+    def test_optional_flags_are_atomic_canonical_and_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("sys.stderr"):
+            common = ["--engine", sys.executable, "--engine-sha256", "0" * 64, "--source", tmp,
+                      "--rev", "0" * 40, "--output", tmp]
+            base = common + ["--builds", "4", "--case"]
+            budget = ["--cpu", "2", "--memory-mib", "1024", "--disk-mib", "2560"]
+            auto = ["auto", "--disposal", "wave"]
+            self.assertEqual(parse_args(base + auto + budget).objective, "batch")
+            for invalid in (auto, auto + budget[:-2], ["fresh", "--disposal", "end", *budget],
+                            ["prepared", "--disposal", "wave", *budget, "--objective", "first"],
+                            auto + ["--case=fresh"], auto + budget + ["--cpu=1"],
+                            auto + budget[:-1] + ["1073741825"]):
+                with self.subTest(args=invalid), self.assertRaises(SystemExit):
+                    parse_args(base + invalid)
+            for cpu in ("0", "01", "+1", "-1", "1.0", "65537"):
+                with self.subTest(cpu=cpu), self.assertRaises(SystemExit):
+                    parse_args(base + auto + ["--cpu", cpu] + budget[2:])
+            with self.assertRaises(SystemExit):
+                parse_args(common + ["--builds", "16", "--case"] + auto + budget)
+            with self.assertRaises(SystemExit):
+                parse_args(base + auto + budget + ["--objective", "other"])
+            legacy = parse_args(base + ["fresh", "--disposal", "end", "--concurrency", "4"])
+            self.assertIsNone(legacy.cpu)
+            self.assertEqual(legacy.concurrency, 4)
+
+    def test_only_clear_can_report_unknown_usage(self):
+        check_limits(idle(observed_bytes=0), None, 896)
+        check_limits(idle(observed_bytes=None), None, 896, clearing=True)
+        for change in ({"enabled": 0}, {"available_width": 0}, {"policy": {}}, {"observed_bytes": None},
+                       {"observed_bytes": False}, {"observed_bytes": -1}, {"observed_bytes": 896 * MIB + 1}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_limits(idle() | change, None, 896)
+
+    def test_policy_requires_exact_integers_idle_counters_and_rounded_width(self):
+        policy = self.plan()["policy"]
+        data = idle(policy)
+        single = self.plan(cpu=1)["policy"]
+        check_limits(idle(single, observed_bytes=1), single, 2560)
+        with self.assertRaisesRegex(ValueError, "observed_bytes"):
+            check_limits(idle(single, observed_bytes=0), single, 2560, full=False)
+        for change in ({"enabled": 1}, {"available_width": True}, {"available_width": 1.0}, {"work": {}}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_limits(idle(single) | change, single, 2560)
+        for key in ("active_slots", "reserved_cpu", "reserved_memory_mib", "reserved_disk_mib"):
+            for bad in (False, 1, -1, 0.0):
+                with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                    check_limits(data | {key: bad}, policy, 2560)
+        for key in policy:
+            for bad in (True, float(policy[key]), policy[key] + 1):
+                with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                    check_limits(idle(policy | {key: bad}), policy, 2560)
+        boundary = idle(policy, observed_bytes=2048 * MIB)
+        check_limits(boundary, policy, 2560)
+        over = boundary | {"observed_bytes": 2048 * MIB + 1}
+        with self.assertRaises(ValueError):
+            check_limits(over, policy, 2560, full=False)
+        with self.assertRaises(ValueError):
+            check_limits(over | {"available_width": 1}, policy, 2560)
+        check_limits(over | {"available_width": 1}, policy, 2560, full=False)
 
 
 class EvidenceTests(unittest.TestCase):
@@ -97,6 +217,92 @@ class BenchmarkTests(unittest.TestCase):
         self.engine = SimpleNamespace(sha256=digest(engine), env={}, home=self.root / "state",
                                       runs={str(i): dict(started_at_ns=1, finished_at_ns=2) for i in (1, 2)})
         self.bench.engine = self.engine
+
+    def test_infeasible_explicit_case_never_opens_an_engine(self):
+        self.args = SimpleNamespace(**(vars(self.args) | dict(case="prepared", cpu=1, memory_mib=639,
+                                                             disk_mib=1280, objective=None)))
+        bench = Benchmark(self.args, self.root)
+        with patch("measure_tuner.Engine") as engine:
+            self.assertEqual(bench.run(), "incomplete")
+        engine.assert_not_called()
+        self.assertEqual(bench.result["admission"]["widths"], {"fresh": 1, "prepared": 0})
+        self.assertIsNone(bench.result["verified_builds_per_second"])
+
+    def test_policy_failure_stops_at_first_bad_receipt(self):
+        args = SimpleNamespace(**(vars(self.args) | dict(case="auto", cpu=1, memory_mib=640, disk_mib=1280,
+                                                        objective="batch", seconds=10)))
+        for stage in ("before", "set", "ready", "final", "clear", "disabled"):
+            bench = Benchmark(args, self.root)
+            policy = bench.admission["policy"]
+            labels = []
+
+            def call(label, op, *options):
+                labels.append(label)
+                if op == "capabilities":
+                    return {}
+                enabled = label in ("limits-set", "limits-ready", "limits-final")
+                return idle(policy if enabled else None, active_slots=int(label == "limits-" + stage))
+
+            with self.subTest(stage=stage), patch("measure_tuner.Engine", return_value=self.engine), \
+                    patch("measure_tuner.capabilities"), patch.object(bench, "inputs", return_value={}), \
+                    patch.object(bench, "call", call), patch.object(bench, "workload") as work:
+                self.assertEqual(bench.run(), "incomplete")
+                self.assertEqual(labels[-1], "limits-" + stage)
+                self.assertEqual(len(labels), len(set(labels)))
+                self.assertEqual(work.called, stage in ("final", "clear", "disabled"))
+                self.assertIsNone(bench.result["verified_builds_per_second"])
+
+    def test_zero_enabled_usage_stops_before_work_on_set_or_readback(self):
+        args = SimpleNamespace(**(vars(self.args) | dict(cpu=2, memory_mib=896, disk_mib=2560, objective=None)))
+        for index, label in ((2, "limits-set"), (3, "limits-ready")):
+            bench = Benchmark(args, self.root)
+            policy = bench.admission["policy"]
+            steps = [idle(observed_bytes=0), {}, idle(policy), idle(policy)]
+            steps[index]["observed_bytes"] = 0
+            with self.subTest(label=label), patch("measure_tuner.Engine", return_value=self.engine), \
+                    patch("measure_tuner.capabilities"), patch.object(bench, "inputs", return_value={}), \
+                    patch.object(bench, "call", side_effect=steps) as call, patch.object(bench, "workload") as work:
+                self.assertEqual(bench.run(), "incomplete")
+                work.assert_not_called()
+                self.assertIn("observed_bytes", bench.result["error"])
+                self.assertEqual(call.call_args.args[0], label)
+                self.assertIsNone(bench.result["verified_builds_per_second"])
+
+    def test_no_clear_or_retry_after_workload_or_input_failure(self):
+        args = SimpleNamespace(**(vars(self.args) | dict(case="fresh", cpu=1, memory_mib=512,
+                                                        disk_mib=896, objective=None)))
+        for failure in ("resource_limit", "changed", "timeout"):
+            bench = Benchmark(args, self.root)
+            policy = bench.admission["policy"]
+            steps = [idle(), {}, idle(policy), idle(policy)]
+            inputs = [{}, {"changed": True} if failure == "changed" else {}]
+            error = {"resource_limit": RuntimeError("resource_limit"), "timeout": TimeoutError("deadline")}
+            with self.subTest(failure=failure), patch("measure_tuner.Engine", return_value=self.engine), \
+                    patch("measure_tuner.capabilities"), patch.object(bench, "inputs", side_effect=inputs), \
+                    patch.object(bench, "call", side_effect=steps) as call, \
+                    patch.object(bench, "workload", side_effect=error.get(failure)) as work:
+                self.assertEqual(bench.run(), "incomplete")
+                work.assert_called_once()
+                self.assertEqual(call.call_count, 4)
+                self.assertEqual(call.call_args_list[2].args, (
+                    "limits-set", "limits", "--set", "--workers", "1", "--cpu", "1", "--memory-mib", "512",
+                    "--disk-mib", "896", "--job-cpu", "1", "--job-memory-mib", "384", "--job-disk-mib", "256"))
+
+    def test_bad_wave_snapshot_blocks_disposal_and_next_wave(self):
+        args = SimpleNamespace(**(vars(self.args) | dict(cpu=1, memory_mib=640, disk_mib=1280, objective=None)))
+        bench = Benchmark(args, self.root)
+        bench.engine = self.engine
+        bench.prepare = Mock(return_value=({"name": "original"}, {}))
+        bench.fork = Mock()
+        bench.trial = Mock(return_value=sample(1))
+        policy = bench.admission["policy"]
+        bench.call = Mock(side_effect=[idle(policy), idle(policy, reserved_cpu=1)])
+        with patch("measure_tuner.unchanged_state", return_value={}), patch.object(bench, "dispose") as dispose, \
+                self.assertRaisesRegex(ValueError, "reserved_cpu"):
+            bench.workload()
+        dispose.assert_not_called()
+        bench.fork.assert_called_once_with(1)
+        self.assertEqual(bench.call.call_count, 2)
 
     def test_wrong_revision_and_dirty_input_stop_before_launch(self):
         root = str(self.root).encode()

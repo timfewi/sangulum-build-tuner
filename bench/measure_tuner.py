@@ -26,6 +26,72 @@ from workload import MAIN, USAGE, WORKLOADS
 
 TUNER = WORKLOADS["tuner"]
 SETUP = Path(__file__).resolve().with_name("prepare.py")
+JOB = {"job_cpu": 1, "job_memory_mib": 384, "job_disk_mib": 256}
+MIB = 1 << 20
+
+
+def admission_plan(args):
+    """Size whole waves, separately from the engine's per-command reservations."""
+    caps = {"cpu": args.cpu, "memory_mib": args.memory_mib, "disk_mib": args.disk_mib}
+    widths, estimates = {}, []
+    for mode, overhead, disk in (("fresh", 128, 896), ("prepared", 256, 1280)):
+        widths[mode] = 0
+        for width in (1, 2):
+            need = {"cpu": width, "memory_mib": overhead + width * JOB["job_memory_mib"],
+                    "disk_mib": width * disk}
+            blocked = [key for key in caps if need[key] > caps[key]]
+            if width > args.builds:
+                blocked.append("builds")
+            if width > args.concurrency:
+                blocked.append("concurrency")
+            estimates.append(dict(case=mode, width=width, **need, blocked_by=blocked))
+            if not blocked:
+                widths[mode] = width
+
+    fresh, prepared = widths["fresh"], widths["prepared"]
+    if args.case != "auto":
+        chosen, reason = args.case, "explicit"
+    elif args.objective == "first":
+        chosen, reason = "fresh", "first_result"
+    elif args.builds == 1:
+        chosen, reason = "fresh", "single_edit"
+    elif args.builds == 2 and fresh == 2:
+        chosen, reason = "fresh", "one_parallel_wave"
+    elif args.objective == "batch" and args.builds == 8 and fresh == 2 and prepared == 1:
+        chosen, reason = "prepared", "eight_edit_crossover"
+    elif not prepared or prepared < fresh:
+        chosen, reason = "fresh", "fresh_only" if not prepared else "wider_fresh"
+    else:
+        chosen, reason = "prepared", "amortize_setup"
+    width = widths[chosen]
+    return {"requested_case": args.case, "requested_concurrency": args.concurrency, "objective": args.objective,
+            "caps": caps, "estimates": estimates, "widths": widths, "chosen_case": chosen if width else None,
+            "width": width, "reason": reason if width else "insufficient_capacity",
+            "policy": {"workers": width, **caps, **JOB} if width else None, "checks": []}
+
+
+def check_limits(data, policy, disk_mib, *, clearing=False, full=True):
+    """Validate an idle v1 snapshot. Only the clear receipt may lack a measurement."""
+    require(all(data.get(k) is None for k in ("run", "work", "vm")), "Unexpected work in limits reply")
+    require(data["enabled"] is (policy is not None), "Unexpected limits state")
+    for key in ("active_slots", "reserved_cpu", "reserved_memory_mib", "reserved_disk_mib"):
+        require(integer(data[key]) and data[key] == 0, f"Expected idle limits: {key}")
+    used = data["observed_bytes"]
+    require((clearing and policy is None and used is None) or (integer(used) and used <= disk_mib * MIB),
+            "Invalid or over-budget observed_bytes")
+    width = data["available_width"]
+    if policy is None:
+        require(data["policy"] is None and width is None, "Invalid disabled limits")
+        return
+    require(used > 0, "Enabled limits require positive observed_bytes")
+    actual = data["policy"]
+    require(isinstance(actual, dict) and all(integer(actual.get(k)) and actual[k] == v for k, v in policy.items()),
+            "Wrong limits policy")
+    remaining = disk_mib - (used + MIB - 1) // MIB
+    expected = min(policy["workers"], policy["cpu"] // policy["job_cpu"],
+                   policy["memory_mib"] // policy["job_memory_mib"], remaining // policy["job_disk_mib"])
+    require(integer(width) and width == expected and (not full or width == policy["workers"]),
+            "Inconsistent or insufficient available_width")
 
 
 def decode(text):
@@ -110,6 +176,12 @@ class Benchmark:
                                   "Controller and wait4 CLI CPU exclude separate Git checks and unwaited children.",
                                   "Optional scope counters include startup and cache. Peak is not a delta.",
                                   "Engine block samples can miss peaks and count shared extents more than once."]}
+        self.admission = None
+        if getattr(args, "cpu", None) is not None:
+            self.admission = admission_plan(args)
+            self.result.update(admission=self.admission, case=self.admission["chosen_case"],
+                               concurrency=self.admission["width"], verified_builds_per_second=None)
+            self.result["limits"].append("Trusted release estimates only; use external hard limits for enforcement.")
 
     def elapsed(self):
         return time.monotonic_ns() - self.start
@@ -148,7 +220,7 @@ class Benchmark:
     def call(self, label, op, *options, argv=None, name="control"):
         require(digest(Path(self.args.engine)) == self.args.engine_sha256, "Engine executable changed")
         cli = [self.args.engine, op, *options]
-        if op not in ("list", "gc"):
+        if op not in ("list", "gc", "limits"):
             cli.extend(["--backend", "directory"])
         cli.append("--json")
         if argv:
@@ -170,6 +242,24 @@ class Benchmark:
                     "Invalid CLI operation timing")
         self.remaining()
         return data
+
+    def limits(self, stage, *options, enabled=True, full=True):
+        label = "limits-" + stage
+        data = self.call(label, "limits", *options)
+        plan = self.admission
+        check_limits(data, plan["policy"] if enabled else None, plan["caps"]["disk_mib"],
+                     clearing=stage == "clear", full=full)
+        fields = ("enabled", "active_slots", "reserved_cpu", "reserved_memory_mib",
+                  "reserved_disk_mib", "observed_bytes", "available_width")
+        plan["checks"].append({"label": label, **{k: data[k] for k in fields}})
+
+    def enable_limits(self):
+        options = []
+        for key, value in self.admission["policy"].items():
+            options.extend(["--" + key.replace("_", "-"), str(value)])
+        self.limits("set", "--set", *options)
+        self.limits("ready")
+        save(self.directory / "result.json", self.result)
 
     def operation(self, phase, op, name, *options, parent=None, argv=None):
         obj = self.call(f"{phase}-{name}", op, *options, name=name, argv=argv)
@@ -195,7 +285,7 @@ class Benchmark:
 
     def prepare(self, name):
         options = ("--source", str(self.args.source), "--rev", self.args.rev, "--name", name)
-        if self.args.case == "fresh":
+        if self.result["case"] == "fresh":
             base = self.operation("import", "prepare", name, *options)
             require(not os.path.lexists(Path(base["workspace_path"]) / PROGRAM), "Unexpected original program")
         else:
@@ -216,14 +306,14 @@ class Benchmark:
         return base, unchanged_state(base)
 
     def fork(self, index):
-        base, _ = self.bases[0 if self.args.case == "prepared" else index - 1]
+        base, _ = self.bases[0 if self.result["case"] == "prepared" else index - 1]
         name = f"trial-{index}"
         obj = self.operation("fork", "fork", name, base["name"], "--name", name, parent=base)
         folder = Path(obj["workspace_path"])
         require(all(not p.is_symlink() and (p.is_dir() or p.stat().st_nlink == 1)
                     for root in object_roots(obj) for p in root.rglob("*")), "Linked mutable input")
         require(TUNER.hashes(folder) == self.info["files_sha256"], "Wrong fork sources")
-        if self.args.case == "prepared":
+        if self.result["case"] == "prepared":
             require(product(folder) == self.result["seed"]["binary_sha256"], "Wrong inherited executable")
         else:
             require(not os.path.lexists(folder / PROGRAM), "Unexpected executable")
@@ -298,15 +388,18 @@ class Benchmark:
 
         args, result = self.args, self.result
         ids = range(1, args.builds + 1)
-        names = ["original"] if args.case == "prepared" else [f"base-{i}" for i in ids]
+        width = result["concurrency"]
+        names = ["original"] if result["case"] == "prepared" else [f"base-{i}" for i in ids]
         pending = []
-        with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
+        with ThreadPoolExecutor(max_workers=width) as pool:
             self.bases = parallel(self.prepare, names)
             result.update(ready_bytes=allocated(self.engine.home), ready_ns=self.elapsed())
-            for offset in range(0, args.builds, args.concurrency):
-                indices = ids[offset:offset + args.concurrency]
+            for offset in range(0, args.builds, width):
+                indices = ids[offset:offset + width]
                 wave = {"index": len(result["waves"]) + 1, "start_ns": self.elapsed()}
                 result["waves"].append(wave)
+                if self.admission:
+                    self.limits(f"wave-{wave['index']}-before")
                 forks = parallel(self.fork, indices)
                 samples = parallel(self.trial, indices, forks)
                 result["samples"].extend(samples)
@@ -318,6 +411,8 @@ class Benchmark:
                 wave.update(checked_ns=self.elapsed(), checked_bytes=allocated(self.engine.home))
                 result["first_checked_ns"] = min(s["checked_ns"] for s in result["samples"])
                 save(self.directory / "result.json", result)
+                if self.admission:
+                    self.limits(f"wave-{wave['index']}-checked", full=False)
                 if args.disposal == "wave" or indices[-1] == args.builds:
                     self.dispose(wave, pending)
         for base, state in self.bases:
@@ -337,14 +432,25 @@ class Benchmark:
         before = scope_counters()
         try:
             args = self.args
+            if self.admission:
+                require(self.admission["width"], "Insufficient capacity for the requested case")
             self.engine = Engine(args.engine, self.directory, args.rev, self.deadline / 1e9)
             require(self.engine.sha256 == args.engine_sha256, "Engine executable changed")
             self.engine.env.update(BLOOD_JOBS="1", GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1")
             self.info = self.inputs()
             save(self.directory / "inputs.json", self.info)
+            if self.admission:
+                self.limits("before", enabled=False)
             capabilities(self.call("capabilities", "capabilities"), "directory")
+            if self.admission:
+                self.enable_limits()
             self.workload()
             require(self.inputs() == self.info, "Benchmark inputs changed")
+            if self.admission:
+                self.limits("final")
+                self.limits("clear", "--clear", enabled=False)
+                self.limits("disabled", enabled=False)
+                self.result["retained_bytes"] = allocated(self.engine.home)
         except Exception as error:
             cause = self.failure or error
             self.result["error"] = f"{type(cause).__name__}: {cause}"
@@ -357,24 +463,59 @@ class Benchmark:
                 self.result["error"] = "Case deadline exhausted"
             else:
                 self.result["status"] = "complete"
+        if self.admission:
+            observations = (c["observed_bytes"] for c in self.admission["checks"] if c["observed_bytes"] is not None)
+            self.result.update(scope_cpu_s=(after["cpu_usec"] - before["cpu_usec"]) / 1e6 if after else None,
+                               peak_including_cache_bytes=after["peak_including_cache_bytes"] if after else None,
+                               max_observed_bytes=max(observations, default=None))
+            if self.result["status"] == "complete":
+                self.result["verified_builds_per_second"] = len(self.result["samples"]) * 1e9 / self.result["elapsed_ns"]
         save(path, self.result)
         return self.result["status"]
 
 
-def main():
+def budget_number(value):
+    if not re.fullmatch("[1-9][0-9]{0,9}", value):
+        raise argparse.ArgumentTypeError("expected a positive decimal integer without leading zeros")
+    return int(value)
+
+
+def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--engine", type=engine_path, required=True)
     parser.add_argument("--engine-sha256", required=True)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--rev", required=True)
-    parser.add_argument("--case", choices=("fresh", "prepared"), required=True)
+    parser.add_argument("--case", choices=("fresh", "prepared", "auto"), required=True)
+    parser.add_argument("--objective", choices=("first", "batch"), help="auto selection goal (default: batch)")
+    parser.add_argument("--cpu", type=budget_number, help="project CPU units for wave disposal")
+    parser.add_argument("--memory-mib", type=budget_number, help="project memory budget in MiB")
+    parser.add_argument("--disk-mib", type=budget_number, help="project disk budget in MiB")
     parser.add_argument("--disposal", choices=("end", "wave"), required=True,
                         help="retire verified disposable successes at batch end or after each wave")
     parser.add_argument("--builds", type=int, choices=COUNTS, required=True)
-    parser.add_argument("--concurrency", type=int, choices=range(1, 5), default=2)
+    parser.add_argument("--concurrency", type=int, choices=range(1, 5), default=2,
+                        help="upper bound on clients (default 2; budgeted cases use at most 2)")
     parser.add_argument("--seconds", type=int, default=80)
     parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    budgets = (args.cpu, args.memory_mib, args.disk_mib)
+    flags = [arg.partition("=")[0] for arg in argv if arg.startswith("--")]
+    if flags.count("--case") > 1:
+        parser.error("Choose only one case")
+    if args.case == "auto" or any(budgets) or args.objective:
+        if len(set(flags)) != len(flags):
+            parser.error("Do not repeat options for budgeted runs")
+        if not all(budgets) or args.disposal != "wave":
+            parser.error("Budgets require --cpu, --memory-mib, --disk-mib and --disposal wave")
+        if args.cpu > 65536 or max(args.memory_mib, args.disk_mib) > 1 << 30:
+            parser.error("Maximum budget: 65536 CPU units and 1073741824 MiB each of memory and disk")
+        if args.case == "auto":
+            args.objective = args.objective or "batch"
+        elif args.objective:
+            parser.error("--objective requires --case auto")
+    else:
+        args.concurrency = min(args.builds, args.concurrency)
     if not SHA.fullmatch(args.engine_sha256) or not re.fullmatch("[0-9a-f]{40}", args.rev):
         parser.error("Expected lowercase engine SHA-256 and full Git commit ID")
     if not 1 <= args.seconds <= 80:
@@ -383,7 +524,11 @@ def main():
         parser.error("Expected absolute canonical source and output directories")
     if any((p / ".git").exists() for p in (args.output, *args.output.parents)):
         parser.error("Choose an evidence parent outside repositories")
-    args.concurrency = min(args.builds, args.concurrency)
+    return args
+
+
+def main():
+    args = parse_args(sys.argv[1:])
     os.umask(0o077)
     directory = Path(tempfile.mkdtemp(prefix="tuner.", dir=args.output))
     print(f"Evidence: {directory}", file=sys.stderr, flush=True)
