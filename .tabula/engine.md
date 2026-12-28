@@ -35,6 +35,46 @@ never collect automatically. Review `list` and `gc --dry-run` in that home
 before `gc --collect`. Named bases require `--expire`; see the
 [retention procedure](../README.md#preview-and-clean-expired-data).
 
+## Tuner release benchmark
+
+The [opt-in driver](../bench/measure_tuner.py) uses the directory CLI v1
+with an explicit executable and digest. See [clean-clone commands](../README.md#optional-tuner-release-benchmark).
+Check the digest before each request. Require a clean source at the full
+commit, match the engine archive, and recheck inputs at the end. Use the
+[client](../bench/engine.py) to validate independent roots, history and
+literal commands. A shared-build record cannot stand in for an execution.
+
+Fresh cases import a base per target up front. Prepared cases run
+[setup](../bench/prepare.py) in place once and verify the original. Fork
+only the current wave. Change one title per index; check the resulting
+bytes, exact [test names and help text](../bench/workload.py), log hashes
+and distinct products. Check base workspace and private-root metadata for
+writes after each wave. A failed check stops admission and disposal. Keep
+the raw replies, copied logs and remaining home for inspection.
+
+Only verified successes are disposable. Drop the checked branches together
+at the end or after each wave. Require the exact three execution input IDs
+per branch in the GC preview and receipt. Expire checked bases individually;
+finish with empty inventory and preview. GC acts on the entire home and a
+preview does not lock its candidates. Never share this home.
+
+Both wall clocks start before preflight. `first_checked_ns` ends at the
+earliest individually verified product, before the wave barrier. `elapsed_ns`
+includes disposal and input rechecks, excluding the final report write.
+Edits use monotonic wall time; build, test and probe durations
+come from the engine (setup uses child wall time). Parallel build intervals
+must overlap; their sum is not wall time. `wait4` CLI CPU includes waited
+children; controller CPU excludes separate Git processes. Optional Linux v2
+scope readings cover a transient scope with only the controller at sampling.
+Subtract CPU and reclaimed-page counters, not the peak including startup
+and file cache. Missing readings are null.
+
+`ready_bytes`, wave `checked_bytes`, `dropped_bytes`, `collected_bytes` and
+final `retained_bytes` sample [allocated blocks](../bench/baseline.py) in
+the engine home only. Reflinks may count repeatedly and peaks between scans
+are unknown. These are individual observations on a shared host. The
+[guards](../bench/test_tuner.py) cover evidence, timing, privacy and disposal.
+
 ## Optional M3 measurement
 
 The [driver](../bench/measure_m3.py) uses the

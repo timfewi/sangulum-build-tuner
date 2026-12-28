@@ -317,6 +317,48 @@ To also retire the unused base, preview with
 objects cannot be retired. The tuner's copied logs, inputs and reports
 outside `engine/` survive engine collection.
 
+## Optional Tuner release benchmark
+
+From the [clean-clone setup](#build-from-clean-clones), use the tuner root
+and set `TESTED_SHA256` to the **engine** digest recorded at build time.
+Use trusted inputs and canonical absolute paths. Each invocation creates a
+private `tuner.*` directory under `RESULTS`, including a new engine home.
+Both disposal modes **permanently retire successful replay inputs**.
+Keep the home exclusive to the benchmark.
+
+```sh
+set -eu
+git clone --local --no-hardlinks --no-tags --single-branch . "$RESULTS/input"
+rev=$(git -C "$RESULTS/input" rev-parse HEAD)
+for mode in fresh prepared; do
+  for disposal in end wave; do
+    systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s -- \
+      python3 -B bench/measure_tuner.py \
+        --engine "${SANGUIS_ENGINE:?}" --engine-sha256 "${TESTED_SHA256:?}" \
+        --source "$RESULTS/input" --rev "$rev" --output "$RESULTS" \
+        --case "$mode" --builds 4 --concurrency 2 --disposal "$disposal" --seconds 80
+  done
+done
+```
+
+Without a user systemd instance, run the Python command directly. Scope
+counters are optional. `--builds` accepts 1, 2, 4 or 8; `--concurrency` is
+1–4 (default 2, capped at the count). `--seconds` is 1–80 (default 80).
+`fresh` imports one base per build; `prepared` first builds and checks one
+shared original. Both use writable directory forks, distinct title edits,
+one Blood worker, release builds, five uncached native tests and exact
+`--help` checks. `end` holds verified trials until the last wave; `wave`
+retires them before starting the next.
+
+Compare only `complete` runs (exit 0) with matching `inputs.json`, build
+count and concurrency. Check the per-trial hashes in `result.json`.
+`first_checked_ns` includes setup; `elapsed_ns` includes disposal and final
+checks. See [timing and storage limits](.tabula/engine.md#tuner-release-benchmark).
+Keep the directory private. On `incomplete` (exit 1) or interruption, wait
+for locks to clear, then [list the retained objects](#preview-and-clean-expired-data)
+and use `"$engine" inspect NAME --json` before any manual cleanup. Earlier
+waves may already be gone. Start a new case rather than resuming one.
+
 ## Optional M3 shared builds
 
 The separate [benchmark](bench/measure_m3.py) uses the

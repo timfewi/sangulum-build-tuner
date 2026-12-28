@@ -37,7 +37,9 @@ trusted workloads; host tools and undeclared locations may be shared.
 
 The engine imports a committed revision. [Setup](../bench/prepare.py) copies
 the allowlisted working snapshot into a new `tuner-input` directory there,
-then builds, tests and runs the original before publication. The runner
+then builds, tests and runs the original before publication. Only the
+[standalone release benchmark](engine.md#tuner-release-benchmark) uses
+`--in-place` to build directly in a committed import. The tuning runner
 checks the captured results and both original and edited source hashes.
 The Git revision alone does not identify an uncommitted workload.
 Setup and trials share literal argv. Trials enter `tuner-input` with GNU
