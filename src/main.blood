@@ -1,8 +1,8 @@
-namespace sanguis
+namespace sangulum
 
 priv fn run(name: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
     let .Some(root) = std.sys.Env.var("DEVENV_ROOT") else {
-        std.sys.Stdio.eprintln("sanguis $name requires the project devenv shell or DEVENV_ROOT")
+        std.sys.Stdio.eprintln("sangulum $name requires the project devenv shell or DEVENV_ROOT")
         return 2
     }
     let cmd = std.sys.command("python3")
@@ -16,7 +16,7 @@ priv fn run(name: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process
     }
     let result = std.sys.Process.run_status(cmd) catch {
         std.sys.IoError { .. } => {
-            std.sys.Stdio.eprintln("sanguis: cannot start the local tuning runner")
+            std.sys.Stdio.eprintln("sangulum: cannot start the local tuning runner")
             return 1
         },
     }
@@ -31,14 +31,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
     if std.sys.Env.arg(0) is .Some(arg) {
         if arg == "agent" || arg == "tune" { return run(arg) }
     }
-    let root = cli.root("sanguis", "Sanguis Build Tuner")
-    let versioned = cli.with_version(move root, "sanguis 0.1.0")
-    let usage = cli.with_usage_lines(move versioned, ["sanguis [OPTIONS]"])
+    let root = cli.root("sangulum", "Sangulum Build Tuner")
+    let versioned = cli.with_version(move root, "sangulum 0.1.0")
+    let usage = cli.with_usage_lines(move versioned, ["sangulum [OPTIONS]"])
     let lines: Vec<str> = [
         "Self-build experiments:",
-        "  sanguis agent --sprite-model PROVIDER/MODEL   Choose trials with Pi",
-        "  sanguis agent --offline                       Run the deterministic control",
-        "  sanguis tune --help                           Compare worker counts",
+        "  sangulum agent --sprite-model PROVIDER/MODEL   Choose trials with Pi",
+        "  sangulum agent --offline                       Run the deterministic control",
+        "  sangulum tune --help                           Compare worker counts",
     ]
     let spec = cli.with_after_help(move usage, std.text.join(lines, "\n"))
     try {

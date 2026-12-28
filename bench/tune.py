@@ -1,4 +1,4 @@
-"""Compare default Blood workers with 2 and 4 on fresh local Sanguis forks."""
+"""Compare default Blood workers with 2 and 4 on fresh local Sangulum forks."""
 
 import argparse
 import contextlib
@@ -246,8 +246,8 @@ def expire(*_):
 
 def run_experiment(prog, description, evaluate=None, extra_scripts=()):
     parser = argparse.ArgumentParser(prog=prog, description=description, allow_abbrev=False)
-    parser.add_argument("--engine", type=engine_path, default=os.getenv("SANGUIS_ENGINE"),
-                        help="absolute engine executable (or SANGUIS_ENGINE)")
+    parser.add_argument("--engine", type=engine_path, default=os.getenv("SANGULUM_ENGINE"),
+                        help="absolute engine executable (or SANGULUM_ENGINE)")
     parser.add_argument("--output", type=Path, default=Path.home() / "scratch",
                         help="existing evidence parent outside the checkout")
     parser.add_argument("--seconds", type=int, default=MAX_SECONDS, help="elapsed budget, 1–80 seconds")
@@ -340,7 +340,7 @@ def execute_experiment(prog, args, directory, model, caps, evaluate, extra_scrip
 
 
 def main():
-    report = run_experiment("sanguis tune", __doc__)
+    report = run_experiment("sangulum tune", __doc__)
     return 1 if report is None else 0
 
 

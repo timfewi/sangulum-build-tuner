@@ -289,7 +289,7 @@ class Benchmark:
 
     def trial(self, index, branch):
         name, folder = branch["name"], Path(branch["workspace_path"])
-        job = replace(TUNER, after=f"Sanguis Build Run{index:02d}", edited="Sanguis Build Run%02d" % index + USAGE)
+        job = replace(TUNER, after=f"Sangulum Build Run{index:02d}", edited="Sangulum Build Run%02d" % index + USAGE)
         expected = (folder / MAIN).read_bytes().replace(job.before.encode(), job.after.encode())
         files = self.info["files_sha256"] | {MAIN: hashlib.sha256(expected).hexdigest()}
         start = self.elapsed()

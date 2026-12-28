@@ -1,7 +1,7 @@
-# Sanguis Build Tuner
+# Sangulum Build Tuner
 
 The [README](../README.md) describes the native CLI, local build experiments
-and the boundary with the Sanguis Engine CLI. The vendored
+and the boundary with the Sangulum Engine CLI. The vendored
 [Blood guidance](../.agents/skills/blood/SKILL.md) and its examples are
 upstream resources, outside the package and formatter.
 
@@ -137,7 +137,7 @@ Each run is one observation per selected case, not a speed estimate.
 - [Doctor](../.project-doctor.py): setup and prerequisite checks.
 - [Pre-commit](../.husky/pre-commit) runs the fast [checks](../.project-checks.json).
 - [Formatter](../.project-format.py): Blood whitespace follows [EditorConfig](../.editorconfig); [Biome](../biome.json) handles supported formats.
-- [Recipes](../Justfile): `start` runs from source, `test` passes Blood selectors through, `build` writes `build/sanguis`, and `check-replay` exercises replay.
+- [Recipes](../Justfile): `start` runs from source, `test` passes Blood selectors through, `build` writes `build/sangulum`, and `check-replay` exercises replay.
 - [Checks](../.project-checks.json): fast includes Blood check, lint and tests; `just verify` also builds and evaluates both [flake](../flake.nix) formatter targets.
 
 ## External Cargo benchmark
@@ -147,7 +147,7 @@ Engine and owns scopes and a private ledger. [Case stages](../bench/antt_case.py
 recheck the executable, CLI history, captures, seed restoration and disposal.
 The [worker](../bench/antt.py) separates only closed Cargo aliases, preserving
 mode, mtime_ns and SHA-256, and checks rebuilt artifacts, all six suites and
-the [observer](../bench/sanguis_diagnostics.rs). See [setup](../README.md#optional-external-antt-benchmark)
+the [observer](../bench/sangulum_diagnostics.rs). See [setup](../README.md#optional-external-antt-benchmark)
 and [synthetic checks](../bench/test_antt.py). Never resume a partial case.
 
 ## Local table

@@ -329,8 +329,8 @@ class BenchmarkTests(unittest.TestCase):
         self.assertNotIn("first_checked_ns", self.bench.result)
 
     def test_trial_edits_one_file_and_checks_a_separate_help_oracle(self):
-        expected = "Sanguis Build Run02" + USAGE
-        for i, output in enumerate((TUNER.original, "Sanguis Build Run01" + USAGE, expected + "\n", expected)):
+        expected = "Sangulum Build Run02" + USAGE
+        for i, output in enumerate((TUNER.original, "Sangulum Build Run01" + USAGE, expected + "\n", expected)):
             folder = self.root / str(i)
             original = TUNER.snapshot(folder)
             self.bench.info = {"files_sha256": original}

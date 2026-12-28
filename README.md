@@ -1,4 +1,4 @@
-# Sanguis Build Tuner
+# Sangulum Build Tuner
 
 Let a model choose how to rebuild this Blood project on one Linux machine.
 The agent measures each choice on a private fork, returns the verified
@@ -6,8 +6,8 @@ result to the model, then asks what to try next. Only local checks can
 recommend a change. The agent never writes project settings.
 
 ```sh
-sanguis agent --sprite-model PROVIDER/MODEL
-sanguis agent --offline
+sangulum agent --sprite-model PROVIDER/MODEL
+sangulum agent --offline
 ```
 
 Choose **one** mode after [building](#build-from-clean-clones).
@@ -15,7 +15,7 @@ Choose **one** mode after [building](#build-from-clean-clones).
 and external Pi SDK. The offline control runs the same self-build without
 Node, Pi or network access. Neither mode runs at startup.
 
-Supported engine: [073342bbb8790d8dc8f3ffc0f2406c4634e7b17a](https://github.com/timfewi/sanguis-engine/tree/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a).
+Supported engine: [afa97b6400a6802372aea58b81cbf13d447b6b50](https://github.com/timfewi/sangulum-engine/tree/afa97b6400a6802372aea58b81cbf13d447b6b50).
 The existing worker comparison and its read-only report are also available:
 
 ```sh
@@ -38,8 +38,8 @@ From an empty working directory, clone a tuner revision containing
 `bench/build_linux.py` and the engine. A clone excludes local changes.
 
 ```sh
-git clone https://github.com/timfewi/sanguis-build-tuner.git tuner
-git clone --no-checkout https://github.com/timfewi/sanguis-engine.git engine
+git clone https://github.com/timfewi/sangulum-build-tuner.git tuner
+git clone --no-checkout https://github.com/timfewi/sangulum-engine.git engine
 cd tuner
 ```
 
@@ -69,7 +69,7 @@ mkdir -p "$HOME/scratch"
 RESULTS=$(mktemp -d "$HOME/scratch/work.XXXXXXXX")
 export DEVENV_ROOT="$PWD" RESULTS
 python3 -B bench/build_linux.py ../engine "$RESULTS/bin"
-export SANGUIS_ENGINE="$RESULTS/bin/engine" TUNER="$RESULTS/bin/tuner"
+export SANGULUM_ENGINE="$RESULTS/bin/engine" TUNER="$RESULTS/bin/tuner"
 "$TUNER" tune --offline --output "$RESULTS"
 ```
 
@@ -90,7 +90,7 @@ CLI does not attest its source.
 ## Run the agent
 
 Use the Linux setup above and a clean clone of this published project.
-`"$TUNER"` is the built `sanguis` executable. Keep results and dependencies
+`"$TUNER"` is the built `sangulum` executable. Keep results and dependencies
 outside the checkout. The command accepts only the `incremental` objective.
 
 ```sh
@@ -108,7 +108,7 @@ only for those inputs. Node permissions do not isolate network access.
 Nothing is installed or downloaded by the agent.
 
 Set `MODEL` to the exact connected OpenRouter catalog ID and `PI_MODULES`
-to the absolute directory above. Alternatively export `SANGUIS_PI_MODULES`
+to the absolute directory above. Alternatively export `SANGULUM_PI_MODULES`
 and omit `--pi-modules`.
 
 ```sh
@@ -179,7 +179,7 @@ inputs, logs, bases and replay data. Interrupted work can remain there.
 
 To reproduce the scripted regression, strategy switch and rejection cases
 locally, run the following from the tuner root. The gateway and build
-results are synthetic. Set `SANGUIS_TEST_PI_MODULES` to the external
+results are synthetic. Set `SANGULUM_TEST_PI_MODULES` to the external
 modules directory to include the real Pi transport tests.
 
 ```sh
@@ -188,16 +188,16 @@ python3 -B -m unittest discover -s bench -p test_agent_cli.py -v
 
 ## Tune the local build
 
-For development with a sibling `sanguis-engine` checkout built at the pin
+For development with a sibling `sangulum-engine` checkout built at the pin
 using `devenv shell -- just build`, the shortcut is:
 
 ```sh
-devenv shell -- just start tune --engine "$PWD/../sanguis-engine/build/sanguis"
+devenv shell -- just start tune --engine "$PWD/../sangulum-engine/build/sangulum"
 ```
 
-`sanguis tune` takes an absolute engine executable via `--engine` or
-`SANGUIS_ENGINE`. Both projects normally build `sanguis`. The tuner runs the local
-[engine CLI v1](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/cli-v1.md)
+`sangulum tune` takes an absolute engine executable via `--engine` or
+`SANGULUM_ENGINE`. Both projects normally build `sangulum`. The tuner runs the local
+[engine CLI v1](https://github.com/timfewi/sangulum-engine/blob/afa97b6400a6802372aea58b81cbf13d447b6b50/docs/cli-v1.md)
 on trusted inputs. It prepares the unedited tuner once, then compares default
 Blood workers against 2 and 4 on fresh writable forks. Each fork receives
 the same one-file edit, release build, full release tests and output check.
@@ -343,11 +343,11 @@ starts a new experiment from the console.
 
 ## Replay and retention
 
-The supported engine includes the [replay contract](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/cli-v1.md#checkpoints-and-replay-additive-v1-operations)
+The supported engine includes the [replay contract](https://github.com/timfewi/sangulum-engine/blob/afa97b6400a6802372aea58b81cbf13d447b6b50/docs/cli-v1.md#checkpoints-and-replay-additive-v1-operations)
 introduced in M2. Check it in a **new** private home with the engine from setup:
 
 ```sh
-python3 -B bench/check_replay.py --engine "$SANGUIS_ENGINE" --output "$RESULTS"
+python3 -B bench/check_replay.py --engine "$SANGULUM_ENGINE" --output "$RESULTS"
 ```
 
 The check breaks a Blood build, drops the branch and replays the failed run
@@ -361,13 +361,13 @@ Neither command collects expired data.
 
 After `check-replay` exits, give the next person the printed evidence
 directory and **failed run ID** (`failed_run` in `experiment.json`).
-Before collection, use the same toolchain and `SANGUIS_ENGINE` on the same
+Before collection, use the same toolchain and `SANGULUM_ENGINE` on the same
 machine with access to that private home. Substitute those two values below.
 The original branch is already gone. Use a fresh branch name each time.
 
 ```sh
-engine="${SANGUIS_ENGINE:?set the engine from setup}"
-export SANGUIS_HOME="/absolute/path/to/evidence/engine"
+engine="${SANGULUM_ENGINE:?set the engine from setup}"
+export SANGULUM_HOME="/absolute/path/to/evidence/engine"
 export BLOOD_OFFLINE=1 BLOOD_DAEMON=0 BLOOD_NO_VERDICT_CACHE=1 LC_ALL=C TZ=UTC
 failed="failed-run-id"
 branch="handoff-$$"
@@ -418,8 +418,8 @@ For an expired, idle experiment, set `run` to its **printed evidence directory**
 With the same engine, preview the scope first:
 
 ```sh
-engine="${SANGUIS_ENGINE:?set the engine from setup}"
-export SANGUIS_HOME="${run:?set run to the evidence directory}/engine"
+engine="${SANGULUM_ENGINE:?set the engine from setup}"
+export SANGULUM_HOME="${run:?set run to the evidence directory}/engine"
 "$engine" list --json
 "$engine" gc --dry-run --json
 ```
@@ -439,7 +439,7 @@ outside `engine/` survive engine collection.
 ## Optional Tuner release benchmark
 
 From the [clean-clone setup](#build-from-clean-clones), keep
-`SANGUIS_ENGINE` set to `"$RESULTS/bin/engine"`. Set `TESTED_SHA256` to
+`SANGULUM_ENGINE` set to `"$RESULTS/bin/engine"`. Set `TESTED_SHA256` to
 the digest the builder printed next to that executable, not the archive
 or tuner digest. From the tuner root, create the clean input once for
 either the unbudgeted or [budgeted](#budgeted-release-waves) runs.
@@ -462,7 +462,7 @@ for mode in fresh prepared; do
   for disposal in end wave; do
     systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s -- \
       python3 -B bench/measure_tuner.py \
-        --engine "${SANGUIS_ENGINE:?}" --engine-sha256 "${TESTED_SHA256:?}" \
+        --engine "${SANGULUM_ENGINE:?}" --engine-sha256 "${TESTED_SHA256:?}" \
         --source "$RESULTS/input" --rev "$rev" --output "$RESULTS" \
         --case "$mode" --builds 4 --concurrency 2 --disposal "$disposal" --seconds 80
   done
@@ -490,7 +490,7 @@ waves may already be gone. Start a new case rather than resuming one.
 
 ### Budgeted release waves
 
-The supported engine includes [project admission](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/cli-v1.md#project-admission).
+The supported engine includes [project admission](https://github.com/timfewi/sangulum-engine/blob/afa97b6400a6802372aea58b81cbf13d447b6b50/docs/cli-v1.md#project-admission).
 Older binaries without `limits` fail the budgeted preflight before any
 build. Use the engine from the builder and the same `TESTED_SHA256`,
 clean `input` clone, `rev` and `RESULTS` [as above](#optional-tuner-release-benchmark).
@@ -500,7 +500,7 @@ This example selects two prepared slots. In Bash:
 systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s \
   -p CPUQuota=200% -p MemoryMax=1G -p MemorySwapMax=0 -- \
   python3 -B bench/measure_tuner.py \
-    --engine "${SANGUIS_ENGINE:?}" --engine-sha256 "${TESTED_SHA256:?}" \
+    --engine "${SANGULUM_ENGINE:?}" --engine-sha256 "${TESTED_SHA256:?}" \
     --source "$RESULTS/input" --rev "$rev" --output "$RESULTS" \
     --case auto --objective batch --builds 4 --concurrency 2 --disposal wave \
     --cpu 2 --memory-mib 1024 --disk-mib 2560 --seconds 80
@@ -550,7 +550,7 @@ policy checks, not a continuous peak.
 
 An error stops new work. There is no automatic retry, fallback or cleanup
 after failure. Earlier waves may already be retired. Keep the printed
-directory private. With its `engine/` as `SANGUIS_HOME`, query the same
+directory private. With its `engine/` as `SANGULUM_HOME`, query the same
 binary with `limits --json` before inspecting retained state. A timeout can
 leave live reservations or an enabled policy. Wait for idle before manual
 recovery; never share the home or reuse it for another measurement.
@@ -576,7 +576,7 @@ for edits in 4 8; do
     systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s \
       -p CPUQuota=200% -p "MemoryMax=${ram}M" -p MemorySwapMax=0 -- \
       taskset -c "${BENCH_CPUS:?}" python3 -B bench/measure_tuner.py \
-        --engine "${SANGUIS_ENGINE:?}" --engine-sha256 "${TESTED_SHA256:?}" \
+        --engine "${SANGULUM_ENGINE:?}" --engine-sha256 "${TESTED_SHA256:?}" \
         --source "$RESULTS/input" --rev "$rev" --output "$RESULTS" \
         --case "$mode" --builds "$edits" --concurrency 2 --disposal wave \
         --cpu 2 --memory-mib "$ram" --disk-mib "$disk" --seconds 80
@@ -739,7 +739,7 @@ job write estimate. Admission is not a disk quota. Each group gets
 Both `exec` captures count. With four jobs and four test threads, compile
 `cargo test --frozen --package antt-text --no-run --message-format=json`,
 then run the same command without `--no-run` and execute the emitted
-[example](bench/sanguis_diagnostics.rs) directly. Require rebuilt package
+[example](bench/sangulum_diagnostics.rs) directly. Require rebuilt package
 artifacts, unchanged binaries through verification, all six original suites
 and exact byte spans and descriptions. The 506 complete `test … ... ok`
 lines, including annotations, sorted globally with a final LF per line,
@@ -761,7 +761,7 @@ be partial after failure.
 Keep `ledger.json`, `diagnostics`, `bin/`, `driver/` and `work/` private. On
 `incomplete` or interruption there is no rate. Stop, wait for idle `limits`
 and inspect retained objects before [manual cleanup](#preview-and-clean-expired-data)
-with the same mounts and `/work/state` as `SANGUIS_HOME`. Successful cases
+with the same mounts and `/work/state` as `SANGULUM_HOME`. Successful cases
 permanently collect both replay inputs per edit and expire their bases.
 Run the [synthetic contract tests](bench/test_antt.py) without Rust:
 `python3 -B -m unittest discover -s bench -p test_antt.py`.
@@ -780,7 +780,7 @@ pin=$(python3 -B bench/build_linux.py --engine-revision)
   umask 077
   git --no-replace-objects -c tar.umask=0002 -C ../engine archive --format=tar "$pin" > "$results/engine.tar"
   test "$(git get-tar-commit-id < "$results/engine.tar")" = "$pin"
-  printf '%s  %s\n' 7499556c38ced53ea4c8b7fb79600c6e28da48d16b7a6e80ffac99c8a9fa5c5f \
+  printf '%s  %s\n' 249c8b4a94683ea13e3af9391aafbc4865cb61f758920b90b0bebf760ce3d215 \
     "$results/engine.tar" | sha256sum -c -
   mkdir "$results/source"
   tar -xf "$results/engine.tar" -C "$results/source"
@@ -790,17 +790,17 @@ pin=$(python3 -B bench/build_linux.py --engine-revision)
 ## Optional M3 shared builds
 
 The separate [benchmark](bench/measure_m3.py) uses the
-[M3 recipe contract](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/cli-v1.md#optional-shared-builds).
+[M3 recipe contract](https://github.com/timfewi/sangulum-engine/blob/afa97b6400a6802372aea58b81cbf13d447b6b50/docs/cli-v1.md#optional-shared-builds).
 Ordinary tuning stays offline by default and never enables build sharing.
 [Export the pinned engine](#export-the-pinned-engine-for-benchmarks), then
-use the **engine's** development shell for its `SANGUIS_BLOOD_V1_PATH`,
+use the **engine's** development shell for its `SANGULUM_BLOOD_V1_PATH`,
 Blood and Clang. Continue in the same Bash session on Linux with user systemd:
 
 ```sh
 tuner_root=$PWD
 cd "$results/source"
 devenv shell -- just build
-install -m 500 build/sanguis "$results/engine"
+install -m 500 build/sangulum "$results/engine"
 expected=$(sha256sum < "$results/engine")
 for scenario in parallel serial controls; do
   systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s -- \
@@ -866,20 +866,20 @@ rev=$(git -C "$results/input" rev-parse HEAD)
 
 For `directory`, `--vm-dir` needs only the pinned static `tcc` executable.
 Set `TCC` to the trusted file (for example, `tcc` from an existing bundle),
-`SANGUIS_ENGINE` to the checked engine and `TESTED_SHA256` to its recorded
+`SANGULUM_ENGINE` to the checked engine and `TESTED_SHA256` to its recorded
 **engine** digest. Use canonical absolute paths. The driver temporarily
 stages a verified `tcc` copy under `--output` for the fixture's `PATH`,
 so choose executable storage and a path without `:`. No VM images, KVM
 or Nix are required to run this case.
 
 ```sh
-export SANGUIS_VM_DIR="$results/tools"
-mkdir -m 700 "$SANGUIS_VM_DIR"
-install -m 500 "${TCC:?set the pinned TinyCC path}" "$SANGUIS_VM_DIR/tcc"
+export SANGULUM_VM_DIR="$results/tools"
+mkdir -m 700 "$SANGULUM_VM_DIR"
+install -m 500 "${TCC:?set the pinned TinyCC path}" "$SANGULUM_VM_DIR/tcc"
 systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s -- \
   python3 -B bench/measure_tiny.py \
-    --engine "${SANGUIS_ENGINE:?}" --engine-sha256 "${TESTED_SHA256:?}" \
-    --vm-dir "${SANGUIS_VM_DIR:?}" --fixture "$results/source/fixtures/tiny/build.sh" \
+    --engine "${SANGULUM_ENGINE:?}" --engine-sha256 "${TESTED_SHA256:?}" \
+    --vm-dir "${SANGULUM_VM_DIR:?}" --fixture "$results/source/fixtures/tiny/build.sh" \
     --source "$results/input" --rev "$rev" --output "$results" \
     --backend directory --case prepared --builds 4 --concurrency 2 --seconds 80 \
     --scope-counters --sample-disk-ms 20
@@ -887,9 +887,9 @@ systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s -- 
 
 The driver checks `tcc` against SHA-256
 `9d49c20e1a050937b4d2aa85312f58990c6f658fde623dcb8fc9dcc29677e901`.
-An existing private full bundle works too: set `SANGUIS_VM_DIR` to it and
+An existing private full bundle works too: set `SANGULUM_VM_DIR` to it and
 run just the `systemd-run` command. For `--backend firecracker`, follow the
-[image setup](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/firecracker.md#local-setup)
+[image setup](https://github.com/timfewi/sangulum-engine/blob/afa97b6400a6802372aea58b81cbf13d447b6b50/docs/firecracker.md#local-setup)
 in `$results/source`. Use the full bundle with `tcc`, `kernel`, `initrd`,
 `mkfs`, `setpriv` and `firecracker`, its host tool closures and read/write
 KVM access. Required files must be regular files, not symlinks.
@@ -923,7 +923,7 @@ Both monitoring flags are optional and off by default:
   `peak_including_cache_bytes`; it includes startup, descendants and file cache.
   A skipped case has at most preflight costs.
 - `--sample-disk-ms N` waits 1–1000 ms between scans of the entire private
-  `SANGUIS_HOME` during builds, probes and disposal. `disk.periodic_max_bytes`
+  `SANGULUM_HOME` during builds, probes and disposal. `disk.periodic_max_bytes`
   can catch provisional files and new generations between checkpoints.
   `disk.final_bytes` is a separate scan after input rechecks. `disk.max_bytes`
   takes the largest periodic or checkpoint reading, including that final scan.
@@ -951,9 +951,9 @@ inputs, case, count, concurrency and monitoring settings. See the
 
 ### Experimental direct Linux KVM
 
-The [pinned CLI v1](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/cli-v1.md#experimental-kvm-backend)
+The [pinned CLI v1](https://github.com/timfewi/sangulum-engine/blob/afa97b6400a6802372aea58b81cbf13d447b6b50/docs/cli-v1.md#experimental-kvm-backend)
 includes an experimental direct monitor. Build with Linux x86-64 KVM
-headers. Use the [guest setup](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/README.md#local-vm-forks)
+headers. Use the [guest setup](https://github.com/timfewi/sangulum-engine/blob/afa97b6400a6802372aea58b81cbf13d447b6b50/README.md#local-vm-forks)
 in `$results/source`, then run the TinyCC command above with `--backend kvm`
 and `--vm-dir` pointing to the bundle. An incompatible CLI fails (1).
 Only a compatible, successful capability reply
@@ -964,14 +964,14 @@ format and the SHA-256 of the trimmed local Linux boot ID.
 ### Reproduce the historical comparison
 
 The [single-host results](#single-host-tinycc-comparison) used the earlier
-[experimental CLI v1](https://github.com/timfewi/sanguis-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/docs/cli-v1.md#experimental-kvm-backend).
+[experimental CLI v1](https://github.com/timfewi/sangulum-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/docs/cli-v1.md#experimental-kvm-backend).
 Use the **same experimental executable** for both sides. From the
-[original driver checkout](https://github.com/timfewi/sanguis-build-tuner/tree/a4de3807e31e4e3eb34ca2196bc4ce1adcee91df)
+[original driver checkout](https://github.com/timfewi/sangulum-build-tuner/tree/a4de3807e31e4e3eb34ca2196bc4ce1adcee91df)
 in the [development shell](#development), use Bash, a full sibling
 `../engine` clone, Linux x86-64 KVM headers, read/write `/dev/kvm` access
 and a systemd user session with cgroup v2. The older, clean tuner commit
 below is only the guest input.
-The [original fixture](https://github.com/timfewi/sanguis-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/fixtures/tiny/build.sh)
+The [original fixture](https://github.com/timfewi/sangulum-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/fixtures/tiny/build.sh)
 compiles and runs a static C program, not the tuner. The driver requires
 the fixture's exact bytes, including the final newline.
 
@@ -990,10 +990,10 @@ expected=$(sha256sum < "$engine")
 sha256sum "$engine" bench/measure_tiny.py "$results/source/fixtures/tiny/build.sh"
 ```
 
-Follow the [pinned image setup](https://github.com/timfewi/sanguis-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/docs/firecracker.md#local-setup)
+Follow the [pinned image setup](https://github.com/timfewi/sangulum-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/docs/firecracker.md#local-setup)
 in `$results/source` to obtain the kernel, Firecracker 1.19.0 and locked
 tools. Set `KERNEL`, `FC`, `BUSYBOX`, `TCC`, `MKFS` and `SETPRIV` to their
-absolute paths. Use that revision's [guest packer](https://github.com/timfewi/sanguis-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/guest/setup.py)
+absolute paths. Use that revision's [guest packer](https://github.com/timfewi/sangulum-engine/blob/46fcbe20dd0658d94a6a01b0d3f19feec482c197/guest/setup.py)
 for both bundles:
 
 ```sh
@@ -1081,14 +1081,14 @@ with `jq`, inspect just the inventory and run status:
 ```sh
 (
   set -euo pipefail
-  export SANGUIS_HOME="${run:?set the trace directory}/state"
-  export SANGUIS_VM_DIR="${SANGUIS_VM_DIR:?}"
-  test -d "$SANGUIS_HOME"
-  printf '%s  %s\n' "${TESTED_SHA256:?}" "${SANGUIS_ENGINE:?}" | sha256sum -c -
-  "$SANGUIS_ENGINE" list --json | jq -e '.objects | map({name,backend,kind,run_ids})'
-  "$SANGUIS_ENGINE" gc --dry-run --json | jq -e '{dry_run,candidates}'
+  export SANGULUM_HOME="${run:?set the trace directory}/state"
+  export SANGULUM_VM_DIR="${SANGULUM_VM_DIR:?}"
+  test -d "$SANGULUM_HOME"
+  printf '%s  %s\n' "${TESTED_SHA256:?}" "${SANGULUM_ENGINE:?}" | sha256sum -c -
+  "$SANGULUM_ENGINE" list --json | jq -e '.objects | map({name,backend,kind,run_ids})'
+  "$SANGULUM_ENGINE" gc --dry-run --json | jq -e '{dry_run,candidates}'
   if test -n "${TRACE_OBJECT:-}"; then
-    "$SANGUIS_ENGINE" inspect "$TRACE_OBJECT" --json |
+    "$SANGULUM_ENGINE" inspect "$TRACE_OBJECT" --json |
       jq -e '{name,backend,state,run_ids,sequence:.vm.sequence,generation:.vm.generation,last:(.run | {run_id,result,exit_code})}'
   fi
 )
@@ -1099,7 +1099,7 @@ repeat. Check its backend, `run_ids`, latest `run` and, for guests, `vm.sequence
 and `vm.generation`.
 An interrupted preparation may publish nothing; a lost reply does not prove
 rollback. Preserve the logs before retiring branches or bases. Follow
-[VM recovery](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/firecracker.md#recovery)
+[VM recovery](https://github.com/timfewi/sangulum-engine/blob/afa97b6400a6802372aea58b81cbf13d447b6b50/docs/firecracker.md#recovery)
 and use a new trace for any later measurement.
 
 ## Local baseline
@@ -1122,7 +1122,7 @@ measurements. Keep these local: they include absolute paths.
 Use `--case clean`, `warm`, `noop` or `worktree` for one observation, or
 `--snapshot-only` to prepare just the inputs. The Git case temporarily creates
 a detached worktree of a private bare clone under
-`~/code/.worktrees/sanguis-build-tuner/`. See the
+`~/code/.worktrees/sangulum-build-tuner/`. See the
 [measurement boundaries](.tabula/ENTRY.md#local-measurements) before comparing
 results. The baseline records an optional engine path but runs independently.
 
@@ -1139,9 +1139,9 @@ just doctor
 just start --help          # run directly from source
 just test --list
 just test
-just build                 # writes build/sanguis, on PATH in this shell
-sanguis --version
-sanguis --help
+just build                 # writes build/sangulum, on PATH in this shell
+sangulum --version
+sangulum --help
 ```
 
 `just fmt` formats the project; `just fmt-check` checks without writing.
@@ -1154,7 +1154,7 @@ See the [project guide](.tabula/ENTRY.md) for toolchain and source ownership.
 
 ## License
 
-Sanguis Build Tuner is licensed under the [Apache License, Version 2.0](LICENSE).
+Sangulum Build Tuner is licensed under the [Apache License, Version 2.0](LICENSE).
 The project tooling adapted from [repo-scaffold](https://github.com/timfewi/repo-scaffold)
 retains its [MIT license](LICENSE.repo-scaffold).
 

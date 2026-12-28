@@ -1,8 +1,8 @@
 Package {
-    name: "sanguis"
+    name: "sangulum"
     version: "0.1.0"
     toolchain: "0.0.25"
     src: "src"
-    entry: "sanguis.main"
+    entry: "sangulum.main"
     caps: [.Env, .Stdio, .Process]
 }

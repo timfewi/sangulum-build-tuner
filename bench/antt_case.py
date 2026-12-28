@@ -158,7 +158,7 @@ class Case:
         self.data, self.deadline = ledger, deadline
         self.home = WORK / "state"
         self.logs = WORK / "logs"
-        self.env = dict(os.environ, SANGUIS_HOME=str(self.home), TMPDIR=str(WORK / "tmp"),
+        self.env = dict(os.environ, SANGULUM_HOME=str(self.home), TMPDIR=str(WORK / "tmp"),
                         GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
         self.prepared = ledger["case"] == "prepared"
         self.stats = ledger["totals"]

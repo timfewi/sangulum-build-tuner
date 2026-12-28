@@ -20,7 +20,7 @@ from workload import BUILD, MAIN, ROOT, TEST, WORKLOADS, Workload, digest
 
 
 CASES = ("clean", "warm", "noop", "worktree")
-TREES = Path.home() / "code/.worktrees/sanguis-build-tuner"
+TREES = Path.home() / "code/.worktrees/sangulum-build-tuner"
 
 
 def executable(name: str) -> str:
@@ -34,7 +34,7 @@ def engine_path(value: str) -> str:
     path = Path(value)
     if not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
         raise argparse.ArgumentTypeError("Engine must be an absolute executable file path")
-    tuner = ROOT / "build/sanguis"
+    tuner = ROOT / "build/sangulum"
     if tuner.exists() and path.samefile(tuner):
         raise argparse.ArgumentTypeError("The tuner is not the engine")
     return str(path.resolve())
@@ -325,7 +325,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workload", choices=WORKLOADS)
     parser.add_argument("--output", type=Path, required=True, help="Existing results directory outside the repository")
-    parser.add_argument("--engine", type=engine_path, default=os.getenv("SANGUIS_ENGINE"),
+    parser.add_argument("--engine", type=engine_path, default=os.getenv("SANGULUM_ENGINE"),
                         help="Absolute engine executable; recorded only for M0")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--case", choices=CASES)

@@ -33,7 +33,7 @@ def reply(data, code=0, timed_out=False):
 def snapshot(name, operation, sequence):
     return {
         "backend": "firecracker", "id": name, "operation": operation, "run_ids": [],
-        "env": {"SANGUIS_INSTANCE_ID": name}, "workspace_path": "/data/workspace",
+        "env": {"SANGULUM_INSTANCE_ID": name}, "workspace_path": "/data/workspace",
         "vm": {"format": "fc-1.19.0-v13-full-x86_64", "memory_mib": 96, "stopped": True,
                "generation": f"{name}-{sequence}", "sequence": sequence,
                "kernel_sha256": BUNDLE["kernel"], "initrd_sha256": BUNDLE["initrd"],

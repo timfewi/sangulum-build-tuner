@@ -45,7 +45,7 @@ def inputs(deadline):
 
 
 def pinned_tools():
-    path = os.getenv("SANGUIS_BLOOD_V1_PATH")
+    path = os.getenv("SANGULUM_BLOOD_V1_PATH")
     tools = [executable(name) for name in ("blood", "clang", "env", "sh")]
     require(path == os.pathsep.join(str(Path(tool).parent) for tool in tools)
             and os.getenv("BLOOD_CC") == tools[1], "Run in the pinned engine devenv shell")
@@ -131,7 +131,7 @@ def validate_group(mode, builds, parallel):
 def delivered(obj, work, files):
     source = Path(obj["workspace_path"]) / FIXTURE.directory
     require(FIXTURE.hashes(source) == files, "Committed fixture changed")
-    program = Path(obj["env"]["SANGUIS_OUTPUT_DIR"]) / "program"
+    program = Path(obj["env"]["SANGULUM_OUTPUT_DIR"]) / "program"
     require(program.resolve(strict=True) == program and os.access(program, os.X_OK)
             and program.stat().st_size == work["artifact_bytes"] and digest(program) == work["artifact_sha256"],
             "Incorrect delivered executable")
@@ -219,7 +219,7 @@ def measure(directory, args, info, mode, deadline):
     directory.mkdir()
     engine = Engine(args.engine, directory, info["revision"], deadline)
     require(engine.sha256 == args.engine_sha256, "Engine checksum mismatch")
-    engine.env.update(SANGUIS_BLOOD_V1_PATH=info["tool_path"], BLOOD_TOOLCHAIN_AUTO="0",
+    engine.env.update(SANGULUM_BLOOD_V1_PATH=info["tool_path"], BLOOD_TOOLCHAIN_AUTO="0",
                       BLOOD_CPU="generic", BLOOD_JOBS="1")
     ready = time.monotonic_ns()
     bases = prepare(engine, mode, args.case == "parallel", info["files_sha256"])

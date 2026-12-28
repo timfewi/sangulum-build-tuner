@@ -274,13 +274,13 @@ def execute(args, start):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(prog="sanguis agent", description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog="sangulum agent", description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--sprite-model", metavar="PROVIDER/MODEL", help="use Pi and the connected model")
     mode.add_argument("--offline", action="store_true", help="try 2, then 4, then confirm locally")
-    parser.add_argument("--pi-modules", type=Path, help="absolute external node_modules or SANGUIS_PI_MODULES")
-    parser.add_argument("--engine", type=engine_path, default=os.getenv("SANGUIS_ENGINE"),
-                        help="absolute engine executable or SANGUIS_ENGINE")
+    parser.add_argument("--pi-modules", type=Path, help="absolute external node_modules or SANGULUM_PI_MODULES")
+    parser.add_argument("--engine", type=engine_path, default=os.getenv("SANGULUM_ENGINE"),
+                        help="absolute engine executable or SANGULUM_ENGINE")
     parser.add_argument("--objective", choices=["incremental"], default="incremental")
     parser.add_argument("--seconds", type=int, default=SECONDS, help="total budget in seconds (1–75)")
     parser.add_argument("--output", type=Path, default=Path.home() / "scratch", help="existing evidence parent")
@@ -297,8 +297,8 @@ def parse_args():
         parser.error("Provide a provider/model slug")
     if args.offline and args.pi_modules:
         parser.error("--pi-modules requires --sprite-model")
-    if args.sprite_model and not args.pi_modules and os.getenv("SANGUIS_PI_MODULES"):
-        args.pi_modules = Path(os.environ["SANGUIS_PI_MODULES"])
+    if args.sprite_model and not args.pi_modules and os.getenv("SANGULUM_PI_MODULES"):
+        args.pi_modules = Path(os.environ["SANGULUM_PI_MODULES"])
     args.caps = {}
     prompt, completion = args.max_prompt_usd_per_token, args.max_completion_usd_per_token
     if prompt is not None or completion is not None:

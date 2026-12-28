@@ -3,7 +3,7 @@
 Update `ENGINE_REVISION` and `ENGINE_ARCHIVE_SHA256` in the
 [CLI client](../bench/engine.py) together with the [benchmark export](../README.md#export-the-pinned-engine-for-benchmarks),
 [setup links](../README.md#build-from-clean-clones)
-and [CLI reference](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/cli-v1.md).
+and [CLI reference](https://github.com/timfewi/sangulum-engine/blob/afa97b6400a6802372aea58b81cbf13d447b6b50/docs/cli-v1.md).
 [Tuning](../bench/tune.py) records the commit as `engine_target`;
 the [M3 driver](../bench/measure_m3.py) uses `reference`. Neither proves
 the origin of a supplied binary.
@@ -15,7 +15,7 @@ It disables replacements, sets `tar.umask=0002` only for `git archive` and
 checks commit ID and SHA-256 before extraction. Both builds use the same
 tools with separate [compiler state](../bench/baseline.py). Use the printed
 engine binary digest for release benchmarks. Only M3 needs a named recipe,
-the engine shell and `SANGUIS_BLOOD_V1_PATH`.
+the engine shell and `SANGULUM_BLOOD_V1_PATH`.
 
 ## Replay and retention
 
@@ -81,7 +81,7 @@ See [guards](../bench/test_tuner.py).
 ## Optional M3 measurement
 
 The [driver](../bench/measure_m3.py) uses the
-[published recipe](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/cli-v1.md#optional-shared-builds)
+[published recipe](https://github.com/timfewi/sangulum-engine/blob/afa97b6400a6802372aea58b81cbf13d447b6b50/docs/cli-v1.md#optional-shared-builds)
 on committed [tiny](../fixtures/tiny/src/main.blood). Check the supplied
 engine digest throughout. Compare two observed executions with either a
 concurrent build and join or a cold build and hit. The parallel baseline
@@ -102,7 +102,7 @@ The [driver](../bench/measure_tiny.py) checks the explicit executable hash
 before every call. Require the clean Git root, commit, archive and fixed
 fixture. Use a new private home and [trusted bundle](../README.md#optional-tinycc-backend-traces).
 Reject linked inputs; recheck after cleanup. Directory stages only a
-verified copy of pinned `tcc` on `PATH`. [Firecracker](https://github.com/timfewi/sanguis-engine/blob/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a/docs/firecracker.md)
+verified copy of pinned `tcc` on `PATH`. [Firecracker](https://github.com/timfewi/sangulum-engine/blob/afa97b6400a6802372aea58b81cbf13d447b6b50/docs/firecracker.md)
 hashes six files. Both require the host compiler. New Firecracker boots
 skip the keyboard controller probe; restores keep the original arguments.
 

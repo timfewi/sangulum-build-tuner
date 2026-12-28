@@ -2,7 +2,7 @@
 .direnv/
 .blood/
 /build/
-/sanguis
+/sangulum
 /.env
 /secrets.enc.yaml
 /.tabula/state.json

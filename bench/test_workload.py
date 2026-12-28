@@ -46,5 +46,5 @@ class WorkloadTests(unittest.TestCase):
 
     def test_engine_never_resolves_by_command_name(self):
         with self.assertRaises(argparse.ArgumentTypeError):
-            engine_path("sanguis")
+            engine_path("sangulum")
         self.assertEqual(engine_path(sys.executable), str(Path(sys.executable).resolve()))

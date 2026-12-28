@@ -83,7 +83,7 @@ def publish(run, report):
     page = f"""<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>{title} · Sanguis Build Tuner</title>
+<title>{title} · Sangulum Build Tuner</title>
 <style>
 body{{margin:3rem auto;padding:0 1rem;max-width:66rem;color:#17333d;background:#f6faf9;font:1rem/1.6 system-ui}}
 h1,h2{{line-height:1.2}}h1{{font-size:clamp(2rem,6vw,4rem);margin:.4em 0}}h2{{margin:2em 0 .4em}}
@@ -92,7 +92,7 @@ table{{border-collapse:collapse;white-space:nowrap;width:100%;font-size:.9rem;fo
 th,td{{padding:.5rem;text-align:right;border-bottom:1px solid #e1ece9}}th:first-child,td:last-child{{text-align:left}}
 thead,pre{{background:#17333d;color:white}}pre{{padding:1rem}}code{{overflow-wrap:anywhere}}
 </style>
-<main><strong>Sanguis Build Tuner · {mode}</strong>
+<main><strong>Sangulum Build Tuner · {mode}</strong>
 <h1>{title}</h1><p>{detail}</p>
 <p>{len(samples)}/{report["trial_limit"]} trials started · {report["elapsed_s"]:.2f}/{report["seconds"]} s elapsed ·
 {report["model_calls"]}/{report["model_limit"]} model requests<br>
@@ -111,7 +111,7 @@ and exact output. Each confirmation pair must cut build time by at least 5% with
 Only the three new confirmation pairs decide the recommendation.</p>
 {recipe}
 <h2>Repeat offline</h2><p>From the configured checkout, with both executables built:</p>
-<pre>"$TUNER" tune --offline --engine "$SANGUIS_ENGINE" --output "$RESULTS"</pre>
+<pre>"$TUNER" tune --offline --engine "$SANGULUM_ENGINE" --output "$RESULTS"</pre>
 </main></html>
 """
     directory = run / "public"

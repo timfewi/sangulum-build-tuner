@@ -45,11 +45,11 @@ start *args:
 test *args:
     @blood --frozen test "$@"
 
-# Build the native CLI at build/sanguis.
+# Build the native CLI at build/sangulum.
 [group('Development')]
 build *args:
     @mkdir -p build
-    @blood --frozen build -o build/sanguis "$@"
+    @blood --frozen build -o build/sangulum "$@"
 
 # Measure a local Blood workload (fixture or tuner) in a private scratch directory.
 [group('Development')]

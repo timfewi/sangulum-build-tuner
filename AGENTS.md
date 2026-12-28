@@ -1,6 +1,6 @@
-# Sanguis Build Tuner
+# Sangulum Build Tuner
 
-Use the public Sanguis Engine CLI and JSON results. Keep trial inputs, build
+Use the public Sangulum Engine CLI and JSON results. Keep trial inputs, build
 profiles, and correctness checks comparable. Report measured results and
 inconclusive trials explicitly.
 

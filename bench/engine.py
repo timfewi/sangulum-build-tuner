@@ -1,4 +1,4 @@
-"""Client for the public local Sanguis CLI v1. Keep raw replies before interpreting them."""
+"""Client for the public local Sangulum CLI v1. Keep raw replies before interpreting them."""
 
 import json
 import os
@@ -10,9 +10,9 @@ from baseline import allocated, command, environment, executable
 from workload import ROOT, digest
 
 
-ENGINE_REVISION = "073342bbb8790d8dc8f3ffc0f2406c4634e7b17a"
-ENGINE_ARCHIVE_SHA256 = "7499556c38ced53ea4c8b7fb79600c6e28da48d16b7a6e80ffac99c8a9fa5c5f"
-ROOTS = ("BLOOD_DB", "BLOOD_CACHE_DIR", "BLOOD_PKG_CACHE", "XDG_CACHE_HOME", "TMPDIR", "SANGUIS_OUTPUT_DIR")
+ENGINE_REVISION = "afa97b6400a6802372aea58b81cbf13d447b6b50"
+ENGINE_ARCHIVE_SHA256 = "249c8b4a94683ea13e3af9391aafbc4865cb61f758920b90b0bebf760ce3d215"
+ROOTS = ("BLOOD_DB", "BLOOD_CACHE_DIR", "BLOOD_PKG_CACHE", "XDG_CACHE_HOME", "TMPDIR", "SANGULUM_OUTPUT_DIR")
 RUN_FIELDS = (
     "run_id", "argv", "result", "exit_code", "started_at_ns", "finished_at_ns",
     "duration_ns", "stdout_path", "stderr_path",
@@ -131,7 +131,7 @@ class Engine:
         paths = self.env["PATH"].split(os.pathsep)
         paths.extend(str(Path(executable(tool)).parent) for tool in tools)
         self.env["PATH"] = os.pathsep.join(dict.fromkeys(paths))
-        self.env.update(SANGUIS_HOME=str(self.home), GIT_OPTIONAL_LOCKS="0")
+        self.env.update(SANGULUM_HOME=str(self.home), GIT_OPTIONAL_LOCKS="0")
         self.objects = {}
         self.runs = {}
         self.used_paths = set()

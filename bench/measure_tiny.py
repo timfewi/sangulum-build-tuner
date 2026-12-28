@@ -36,7 +36,7 @@ printf 'result=%s\n' "$result"
 hash=$(sha256sum < "$(command -v tcc)")
 printf 'tcc=%s\n' "${hash%% *}"
 if test "$1" != directory; then
-    printf 'instance=%s sequence=%s\n' "$SANGUIS_INSTANCE_ID" "$SANGUIS_SEQUENCE"
+    printf 'instance=%s sequence=%s\n' "$SANGULUM_INSTANCE_ID" "$SANGULUM_SEQUENCE"
     hostname
 fi'''
 
@@ -94,7 +94,7 @@ def check_vm(obj, bundle, previous):
                 and (previous is None or previous["vm"]["host_boot_sha256"] == vm["host_boot_sha256"]),
                 "KVM host boot mismatch")
     require(obj["workspace_path"] == "/data/workspace"
-            and obj["env"]["SANGUIS_INSTANCE_ID"] == obj["id"] and vm["stopped"] is True
+            and obj["env"]["SANGULUM_INSTANCE_ID"] == obj["id"] and vm["stopped"] is True
             and isinstance(vm["generation"], str) and vm["generation"]
             and integer(vm["sequence"]) and vm["sequence"] > 0
             and integer(vm["memory_mib"]) and vm["memory_mib"] == 96
@@ -170,7 +170,7 @@ class Trace:
         self.env = {
             "PATH": os.environ["PATH"], "LC_ALL": "C", "HOME": str(directory),
             "TMPDIR": str(directory), "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1",
-            "SANGUIS_HOME": str(self.home), "SANGUIS_VM_DIR": str(args.vm_dir),
+            "SANGULUM_HOME": str(self.home), "SANGULUM_VM_DIR": str(args.vm_dir),
         }
         self.events = []
         self.result = {"status": "incomplete", "backend": args.backend, "case": args.case,

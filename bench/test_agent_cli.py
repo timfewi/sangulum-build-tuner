@@ -24,7 +24,7 @@ from tune import WORKLOAD, trial_commands
 from workload import MAIN, ROOT, digest
 
 
-MODULES = os.getenv("SANGUIS_TEST_PI_MODULES")
+MODULES = os.getenv("SANGULUM_TEST_PI_MODULES")
 CATALOG = ENTRY | {"supported_parameters": ["max_tokens", "tools", "tool_choice"]}
 
 
@@ -485,7 +485,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.ledger["failure"], "wrong_terminal_state")
         self.assertEqual((data["status"], data["failed_calls"], data["trials_left"]), ("incomplete", 1, 8))
 
-    @unittest.skipUnless(MODULES, "set SANGUIS_TEST_PI_MODULES for real Pi")
+    @unittest.skipUnless(MODULES, "set SANGULUM_TEST_PI_MODULES for real Pi")
     def test_optional_sdk_and_real_host_with_scripted_http(self):
         for terminal in ("stop", "confirm"):
             data = self.invoke("try_2", self.switch, terminal, real=True)
@@ -494,7 +494,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.invoke("try_2", "try_2", real=True)["status"], "incomplete")
         self.assertEqual(self.ledger["failure"], "invalid_action")
 
-    @unittest.skipUnless(MODULES, "set SANGUIS_TEST_PI_MODULES for real Pi")
+    @unittest.skipUnless(MODULES, "set SANGULUM_TEST_PI_MODULES for real Pi")
     def test_optional_sdk_fresh_first_rebuilds_canonical_decision_history(self):
         first = reply("try_fresh")
         call = first["choices"][0]["message"]["tool_calls"][0]

@@ -69,13 +69,13 @@ class Workload:
 
 PACKAGE = ("package.blood", "package.lock", MAIN)
 USAGE = (
-    "\n\nUsage: sanguis [OPTIONS]\n\nOptions:\n"
+    "\n\nUsage: sangulum [OPTIONS]\n\nOptions:\n"
     "  -h, --help     Print help\n"
     "  -V, --version  Print version\n"
     "\nSelf-build experiments:\n"
-    "  sanguis agent --sprite-model PROVIDER/MODEL   Choose trials with Pi\n"
-    "  sanguis agent --offline                       Run the deterministic control\n"
-    "  sanguis tune --help                           Compare worker counts\n"
+    "  sangulum agent --sprite-model PROVIDER/MODEL   Choose trials with Pi\n"
+    "  sangulum agent --offline                       Run the deterministic control\n"
+    "  sangulum tune --help                           Compare worker counts\n"
 )
 WORKLOADS = {
     "fixture": Workload(
@@ -91,17 +91,17 @@ WORKLOADS = {
     "tuner": Workload(
         directory=".",
         files=(*PACKAGE, "src/main_tests.blood"),
-        before="Sanguis Build Tuner",
-        after="Sanguis Build Probe",
+        before="Sangulum Build Tuner",
+        after="Sangulum Build Probe",
         arguments=("--help",),
-        original="Sanguis Build Tuner" + USAGE,
-        edited="Sanguis Build Probe" + USAGE,
+        original="Sangulum Build Tuner" + USAGE,
+        edited="Sangulum Build Probe" + USAGE,
         tests=(
-            "sanguis.agent and tune require the project shell",
-            "sanguis.help describes the available flags",
-            "sanguis.no arguments shows help",
-            "sanguis.unknown flags report a usage error on stderr",
-            "sanguis.version prints one line to stdout",
+            "sangulum.agent and tune require the project shell",
+            "sangulum.help describes the available flags",
+            "sangulum.no arguments shows help",
+            "sangulum.unknown flags report a usage error on stderr",
+            "sangulum.version prints one line to stdout",
         ),
     ),
 }

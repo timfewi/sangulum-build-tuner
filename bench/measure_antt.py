@@ -21,7 +21,7 @@ from antt_case import IDENTITY, POLICY, SHA, check_engine
 from engine import ENGINE_REVISION, integer, require
 
 
-FILES = ("measure_antt.py", "antt_case.py", "antt.py", "sanguis_diagnostics.rs",
+FILES = ("measure_antt.py", "antt_case.py", "antt.py", "sangulum_diagnostics.rs",
          "engine.py", "baseline.py", "workload.py")
 SCOPE = ["systemd-run", "--user", "--scope", "--quiet", "-p", "RuntimeMaxSec=90s",
          "-p", "TimeoutStopSec=3s", "-p", "MemoryMax=6G", "-p", "MemorySwapMax=0",
