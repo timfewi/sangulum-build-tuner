@@ -140,6 +140,16 @@ Each run is one observation per selected case, not a speed estimate.
 - [Recipes](../Justfile): `start` runs from source, `test` passes Blood selectors through, `build` writes `build/sanguis`, and `check-replay` exercises replay.
 - [Checks](../.project-checks.json): fast includes Blood check, lint and tests; `just verify` also builds and evaluates both [flake](../flake.nix) formatter targets.
 
+## External Cargo benchmark
+
+The [controller](../bench/measure_antt.py) stages only the digest-checked
+Engine and owns scopes and a private ledger. [Case stages](../bench/antt_case.py)
+recheck the executable, CLI history, captures, seed restoration and disposal.
+The [worker](../bench/antt.py) separates only closed Cargo aliases, preserving
+mode, mtime_ns and SHA-256, and checks rebuilt artifacts, all six suites and
+the [observer](../bench/sanguis_diagnostics.rs). See [setup](../README.md#optional-external-antt-benchmark)
+and [synthetic checks](../bench/test_antt.py). Never resume a partial case.
+
 ## Local table
 
 Review all cards before the first `tabula update .` in a new clone.

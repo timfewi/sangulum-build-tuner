@@ -479,6 +479,181 @@ Report all three pairs per count, keeping the profiles separate. To check
 the selector, replace `--case "$mode"` in a single invocation with
 `--case auto --objective batch` or `--case auto --objective first`.
 
+## Optional external AnTT benchmark
+
+`bench/measure_antt.py` measures a fixed external Cargo edit cycle through
+the directory CLI v1. It is independent of `tune` and needs no connector.
+Use Linux, Python 3.11+, user systemd with cgroup v2, `taskset` and
+unprivileged Bubblewrap. Use canonical absolute paths and trusted inputs.
+
+### Prepare public inputs
+
+Follow [Build from clean clones](#build-from-clean-clones) through the
+toolchain setup. In Bash at the tuner root, use a new `RESULTS` directory
+outside both clones. The [Linux builder](bench/build_linux.py) checks the
+[pinned source archive](bench/engine.py) and prints one digest per binary.
+Take the line ending in `/engine`, not the source archive or tuner line:
+
+```sh
+set -euo pipefail
+umask 077
+mkdir -p "$HOME/scratch"
+RESULTS=$(mktemp -d "$HOME/scratch/work.XXXXXXXX")
+python3 -B bench/build_linux.py --engine-revision
+python3 -B bench/build_linux.py ../engine "$RESULTS/bin" | tee "$RESULTS/build.txt"
+TESTED_SHA256=$(awk '/  .*\/engine$/ {print $1}' "$RESULTS/build.txt")
+BIN_DIR="$RESULTS/engine-only"
+mkdir "$BIN_DIR"
+install -m 500 "$RESULTS/bin/engine" "$BIN_DIR/engine"
+printf '%s  %s\n' "$TESTED_SHA256" "$BIN_DIR/engine" | sha256sum -c -
+```
+
+Only the regular executable `BIN_DIR/engine` is copied into the read-only
+tool mount. The driver checks the required digest before launch and every
+CLI call. The private ledger records `engine_sha256` and the shared source
+target `engine_target`. A digest identifies bytes, not their source revision.
+
+For the workload, clone the public Rattle repository with symlinks intact.
+Archive **from `antt/` at the commit**, without a prefix or local export
+attributes. This preserves the commit metadata and selects 24,030 entries.
+Keep upstream Apache-2.0 and dependency license notices.
+
+```sh
+RATTLE="$RESULTS/rattle"
+VENDOR="$RESULTS/vendor"
+rev=3237c1496bb7566637d2bacf51c67d8c984d4e56
+git clone --no-checkout https://github.com/anthropics/rattle.git "$RATTLE"
+git -C "$RATTLE" checkout --detach "$rev"
+test "$(git -C "$RATTLE" rev-parse HEAD:antt)" = 622e065c08bc3f4300aabff45c91902fb0d28b38
+git --no-replace-objects -c tar.umask=0002 -C "$RATTLE/antt" archive \
+  --format=tar -o "$RESULTS/antt.tar" "$rev"
+printf '%s  %s\n' d261d4f06da153609edef7307f5111a3182c8488af5b46e5b59a4953f7531b18 \
+  "$RESULTS/antt.tar" | sha256sum -c -
+```
+
+While connected, fetch the 21 crates.io archives listed in **`antt/Cargo.lock`**.
+Check the lock and each package before unpacking. Use the published files
+unchanged, versioned directory names and sorted checksum JSON with Python's
+default spacing and no trailing newline. The final typed tree hash includes
+those JSON bytes; `cargo vendor` output can differ. Run once into a new path:
+
+```sh
+python3 -IB - "$RATTLE/antt/Cargo.lock" "$VENDOR" <<'PY'
+import hashlib, io, json, sys, tarfile, tomllib
+from pathlib import Path, PurePosixPath
+from urllib.request import urlopen
+
+sys.path.insert(0, str(Path("bench").resolve()))
+from antt import LOCK_SHA, fingerprint
+from antt_case import VENDOR
+
+lock, dest = map(Path, sys.argv[1:])
+raw = lock.read_bytes()
+if hashlib.sha256(raw).hexdigest() != LOCK_SHA:
+    raise SystemExit("Unexpected AnTT lock")
+dest.mkdir()
+for pkg in tomllib.loads(raw.decode())["package"]:
+    if "source" not in pkg:
+        continue
+    if pkg["source"] != "registry+https://github.com/rust-lang/crates.io-index":
+        raise SystemExit("Unexpected registry")
+    name = pkg["name"]
+    key = f'{name}-{pkg["version"]}'
+    with urlopen(f"https://static.crates.io/crates/{name}/{key}.crate", timeout=30) as response:
+        data = response.read()
+    if hashlib.sha256(data).hexdigest() != pkg["checksum"]:
+        raise SystemExit(f"Wrong archive: {key}")
+    folder = dest / key
+    folder.mkdir()
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        for member in archive:
+            path = PurePosixPath(member.name).relative_to(key)
+            if member.isdir():
+                continue
+            if not member.isfile() or ".." in path.parts:
+                raise SystemExit(f"Unsafe member: {member.name}")
+            content = archive.extractfile(member).read()
+            target = folder / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as out:
+                out.write(content)
+            files[str(path)] = hashlib.sha256(content).hexdigest()
+    with (folder / ".cargo-checksum.json").open("x") as out:
+        json.dump({"files": files, "package": pkg["checksum"]}, out, sort_keys=True)
+if fingerprint(dest) != VENDOR:
+    raise SystemExit("Unexpected vendor tree")
+print("Verified vendor tree:", VENDOR)
+PY
+```
+
+### Run offline
+
+Set `LINUX` to a trusted read-only Linux root with Python 3.11+, Git, GNU
+tar, coreutils, findutils, a native linker, libc development files and
+the libraries needed by the built Engine. Install the upstream
+`nightly-2026-08-15` toolchain from `antt/rust-toolchain.toml` directly
+under `/opt/rust` inside that root. Use regular `rustc`, `rustdoc` and
+`cargo` binaries, not rustup proxies. The [input checks](bench/antt_case.py)
+pin the release and upstream commits and check the recorded tool digests
+across stages. Provide empty `/dev`, `/proc`, `/tmp`, `/vendor`, `/source`,
+`/engine` and `/work` mount points. Set `BWRAP` to the canonical trusted
+Bubblewrap executable. Use a new `CASE_DIR` on executable storage outside
+the checkout and inputs, with an existing parent. The driver never downloads.
+
+```sh
+CASE_DIR="$RESULTS/prepared-1"
+python3 -IB bench/measure_antt.py \
+  --linux "$LINUX" --rattle "$RATTLE" --vendor "$VENDOR" \
+  --bin-dir "$BIN_DIR" --engine-sha256 "${TESTED_SHA256:?}" \
+  --bwrap "$BWRAP" --output "$CASE_DIR" \
+  --case prepared --builds 1 --operation-seconds 85 --seconds 360
+```
+
+Run one case at a time. `fresh` imports an uncompiled base per edit. `prepared`
+pays once to compile the unmodified package without running tests or adding
+the example. Each edit forks its own original. Counts 1, 2, 4 and 8 take
+prefixes of Arrow, Lambda, Max, MapsTo, And, Or, Top, Bot. Use the same
+count, inputs and budgets for a comparison.
+
+The controller starts a separate 90-second scope for setup, optional seed,
+each fork/edit, each build, each verification with disposal, and final
+checks. Each has CPUs 0–3, 400% quota, 6 GiB RAM, no swap, 300 tasks and
+an offline namespace. One engine slot, 12 GiB project admission, 2 GiB
+job write estimate. Admission is not a disk quota. Each group gets
+1–85 seconds including startup, clipped to the remaining overall budget
+(`--seconds` 1–2400). No retries or resumptions.
+
+Both `exec` captures count. With four jobs and four test threads, compile
+`cargo test --frozen --package antt-text --no-run --message-format=json`,
+then run the same command without `--no-run` and execute the emitted
+[example](bench/sanguis_diagnostics.rs) directly. Require rebuilt package
+artifacts, unchanged binaries through verification, all six original suites
+and exact byte spans and descriptions. The 506 complete `test … ... ok`
+lines, including annotations, sorted globally with a final LF per line,
+hash to `d2c90f70e621cd708aca924cf2fa9260225ff463f5c9631a537c43d872a1f88e`.
+After Cargo exits, only hard links fully accounted for inside that writer's
+build and target directories may be separated. Verify each copy's SHA-256,
+mode and nanosecond modification time before and after replacement.
+Reported dependency freshness does not establish a speedup.
+
+Only stdout and `result.json` are aggregate results. Compare **complete**
+cases (exit 0) only. `first_checked_ns` includes setup through the first
+verified edit; `elapsed_ns` includes transitions, cleanup and policy
+readback, excluding final report writing. Stage times include CLI and
+worker times in `totals`; do not add them. CPU covers controller and
+returned scopes. Peak RSS is a high-water mark, separate from scope memory
+including cache. Disk is the largest sampled engine charge. Counters may
+be partial after failure.
+
+Keep `ledger.json`, `diagnostics`, `bin/`, `driver/` and `work/` private. On
+`incomplete` or interruption there is no rate. Stop, wait for idle `limits`
+and inspect retained objects before [manual cleanup](#preview-and-clean-expired-data)
+with the same mounts and `/work/state` as `SANGUIS_HOME`. Successful cases
+permanently collect both replay inputs per edit and expire their bases.
+Run the [synthetic contract tests](bench/test_antt.py) without Rust:
+`python3 -B -m unittest discover -s bench -p test_antt.py`.
+
 ## Export the pinned engine for benchmarks
 
 For M3 or TinyCC, start in the tuner root with the `../engine` clone from
