@@ -15,8 +15,13 @@ to environment, standard I/O and process execution. Keep its toolchain pin in sy
 [Main](../src/main.blood) uses Blood's `cli` parser. No arguments or `--help`
 show usage; `--version` prints the application version. Keep it aligned with
 the manifest. `tune` runs the project Python runner via literal argv from
-`DEVENV_ROOT` and propagates its exit status. [CLI tests](../src/main_tests.blood)
+`DEVENV_ROOT` (the tuner checkout, also set explicitly without Nix) and
+propagates its exit status. [CLI tests](../src/main_tests.blood)
 exercise `main` with in-memory arguments and captured output.
+
+The [Linux builder](../bench/build_linux.py) archives the [pinned engine](../bench/engine.py)
+commit and builds it and the current tuner with separate compiler state.
+See [clean-clone setup](../README.md#build-from-clean-clones) for toolchain and exports.
 
 ## Engine comparison
 
@@ -36,15 +41,15 @@ Setup and trials share literal argv. Trials enter `tuner-input` with GNU
 `env -C` and build and probe `./program`. Only the client uses the reported
 workspace path to verify the binary. No branch path rewriting is required.
 
-The [runner](../bench/tune.py) alternates default and 2, then default and 4,
+By default the [runner](../bench/tune.py) pairs default and 2, then default and 4,
 selecting the smallest paired build-time ratio. Only the build gets a worker
 override. Three fresh pairs alternate order. Each must reduce build duration
 by at least 5% without increasing combined build and test duration. Otherwise
 keep the default. [Contract and decision tests](../bench/test_engine.py)
 cover invalid responses, stale history, incomplete trials and regressions.
 
-The limit is ten serial forks and 80 seconds with zero model calls. Allow
-up to one extra second to inspect interrupted work and three for cleanup.
+Ten serial trials, 80 seconds. Controller alarm and engine deadlines include
+recovery inspection (up to 1s) and drop (3s). A timeout may leave a branch.
 Setup, fork, build, test, probe and cleanup have separate timings. Engine
 reported command times drive the comparison. `fork_allocated_bytes` and
 `allocated_bytes` count blocks in just the current workspace and six private
@@ -54,6 +59,29 @@ After saving the final report, including on incomplete runs, both commands
 print the retained directory and its allocated bytes. One untimed scan
 counts the whole tree including snapshots, deduplicating hard-linked inodes
 but not shared extents. Later replays change that total.
+
+## Optional guidance and report
+
+Only `--sprite-model` enables the [advisor](../bench/advisor.py). Require
+connected `sprite-env connectors find openrouter` and the internal gateway.
+Ignore snippets. GET `/v1/models` once: unique exact ID, JSON and token
+support, decimal token prices within both caps (default zero). POST only
+`/v1/chat/completions`, enforcing per-million routing caps and JSON output.
+No auth header, tools, fallback, redirects or retries. Discovery including
+catalog and three attempts of 64 tokens each share the deadline. Errors
+end as incomplete.
+
+The [scheduler](../bench/tune.py) shares verified timings, workers, budgets
+and allowed actions after the first default and each search pair. Try each
+option at most once, stop with defaults, or confirm after at least one pair.
+Only local code selects commands, finalist and winner.
+
+The [report](../bench/report.py) limits `--json` and `public/index.html`
+to local results and numeric usage. Capture token counts and cost before
+action validation. Null means unknown; preserve zero. IDs stay out of public
+output. Serve only [that directory](../README.md#run-on-one-sprite).
+[Tests](../bench/test_agent.py) simulate discovery, catalog, pricing,
+feedback, failure accounting and redaction.
 
 ## M2 replay
 

@@ -1,29 +1,104 @@
 # Sanguis Build Tuner
 
-A personal agent for finding faster, reproducible build settings using
-[Sanguis Engine](https://github.com/timfewi/sanguis-engine).
+A personal agent that tunes its own Blood build on one Linux machine. It
+tries worker counts on fresh directory forks and recommends a change only
+when three new comparisons agree. It never writes settings to your project.
+
+Engine source: [902d64a2c3ad5a7c124385efe86c2b3034b7ee2d](https://github.com/timfewi/sanguis-engine/tree/902d64a2c3ad5a7c124385efe86c2b3034b7ee2d).
+After [setup](#build-from-clean-clones), run:
+
+```sh
+"$TUNER" tune --offline --output "$RESULTS"
+```
+
+Open the printed `public/index.html` for a read-only comparison. The
+[single-Sprite walkthrough](#run-on-one-sprite) adds optional model guidance.
+
+## Build from clean clones
+
+Use Linux with `/proc`, `pidfd_open`, advisory locks, atomic renames and
+several GiB free for replay snapshots. The runner needs Python 3.11+ (standard
+library), Bash, Git, GNU tar, coreutils (including `env -C`), findutils, Blood
+0.0.25 with its matching `std-store`, and `clang` on PATH with a working
+native C linker and libc development files. The locked development shell
+provides Clang 21.1.8. Use the same compiler for both binaries and all trials.
+
+From an empty working directory, clone a tuner revision containing
+`bench/build_linux.py` and the engine. A clone excludes local changes.
+
+```sh
+git clone https://github.com/timfewi/sanguis-build-tuner.git tuner
+git clone --no-checkout https://github.com/timfewi/sanguis-engine.git engine
+cd tuner
+```
+
+Enter `devenv shell` here, or, on **x86-64-v3 Linux with glibc 2.27+**
+and Clang 16+ already installed, use the same [Blood archive](devenv.nix)
+without Nix. In Bash:
+
+```sh
+set -eu
+mkdir -p "$HOME/scratch"
+tools=$(mktemp -d "$HOME/scratch/work.XXXXXXXX")
+curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz \
+  -o "$tools/blood.tar.gz"
+printf '%s  %s\n' 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 \
+  "$tools/blood.tar.gz" | sha256sum -c -
+tar -xzf "$tools/blood.tar.gz" -C "$tools"
+export PATH="$tools:$PATH"
+export BLOOD_CC="$(command -v clang)" BLOOD_STD_STORE="$tools/std-store"
+blood --version
+clang --version
+```
+
+With either toolchain, run from the tuner root:
+
+```sh
+mkdir -p "$HOME/scratch"
+RESULTS=$(mktemp -d "$HOME/scratch/work.XXXXXXXX")
+export DEVENV_ROOT="$PWD" RESULTS
+python3 -B bench/build_linux.py ../engine "$RESULTS/bin"
+export SANGUIS_ENGINE="$RESULTS/bin/engine" TUNER="$RESULTS/bin/tuner"
+"$TUNER" tune --offline --output "$RESULTS"
+```
+
+The [builder](bench/build_linux.py) extracts the exact engine commit with
+`git archive`, ignoring its checkout and HEAD. It builds both release binaries
+offline with `--frozen` and prints their SHA-256 digests. The tuner uses
+`DEVENV_ROOT` to locate its Python runner even outside devenv. Keep the
+checkout, binaries and exports together. An independently supplied engine
+path is checked for stability by hash; the CLI does not attest its source.
 
 ## Tune the local build
 
-On Linux, build [Sanguis Engine at `902d64a`](https://github.com/timfewi/sanguis-engine/tree/902d64a2c3ad5a7c124385efe86c2b3034b7ee2d)
-with `devenv shell -- just build` in the sibling `sanguis-engine` checkout.
-Then run this from the tuner repository:
+For development with a sibling `sanguis-engine` checkout built at the pin
+using `devenv shell -- just build`, the shortcut is:
 
 ```sh
 devenv shell -- just start tune --engine "$PWD/../sanguis-engine/build/sanguis"
 ```
 
 `sanguis tune` takes an absolute engine executable via `--engine` or
-`SANGUIS_ENGINE`. Both CLIs are named `sanguis`. The tuner runs the local
+`SANGUIS_ENGINE`. Both projects normally build `sanguis`. The tuner runs the local
 [engine CLI v1](https://github.com/timfewi/sanguis-engine/blob/902d64a2c3ad5a7c124385efe86c2b3034b7ee2d/docs/cli-v1.md)
 on trusted inputs. It prepares the unedited tuner once, then compares default
 Blood workers against 2 and 4 on fresh writable forks. Each fork receives
 the same one-file edit, release build, full release tests and output check.
 
-The runner confirms the best candidate in three new pairs. An inconclusive
-comparison keeps the default. A failed or incomplete comparison exits nonzero
-without a recommendation. `--seconds` sets the elapsed budget (default and
-maximum 80 seconds). There are no model calls or project setting changes.
+The edit changes the `--help` title from Tuner to Probe. The binary must
+change and print exactly the edited output. All five native release tests
+must run uncached. Only the build gets `BLOOD_JOBS`; each trial inherits
+the prepared cache in its own private roots. This measures a repeated edit,
+not a clean or no-op build, and does not assume copied caches give hits.
+
+The smallest paired build-time ratio advances. In **each** of three fresh
+pairs, alternating order, the finalist must cut build time by at least 5%
+without increasing build plus test time. Otherwise keep the default.
+Incomplete runs exit nonzero without a recommendation. Limits: ten serial
+trials and `--seconds 1` through `--seconds 80` (default 80), including
+setup, discovery, model calls, verification and drops. Final report writing
+and disk accounting follow the timer. A timeout can leave an interrupted
+branch for inspection.
 
 The printed directory under `~/scratch` (or an existing `--output` parent)
 contains `inputs.json`, `experiment.json`, `operations.jsonl`, command logs
@@ -34,6 +109,103 @@ count once; reflinks can count shared blocks repeatedly. This is neither
 exclusive disk usage nor a prediction of what cleanup will free. Per-branch
 growth excludes engine logs and retained snapshots.
 Keep this evidence local: it includes source, absolute paths and build state.
+Share only `public/index.html` or the `tune --json` result. The page shows
+the decision, samples, timings, checks, recipe and offline rerun command.
+`--json` prints one redacted object to stdout and sends progress and local
+evidence paths to stderr. Check `status` and the exit code: incomplete runs
+still produce a result but exit nonzero and omit the recommendation.
+Neither output contains model or run identifiers, replies, credentials,
+source, logs or machine paths. Source revision and hashes stay in `inputs.json`.
+
+## Run on one Sprite
+
+Use a single [Sprites 2](https://docs.fly.io/sprites/quickstart.md) instance
+for both binaries and all trials. Forks are trusted local directories, not
+isolated machines. With flyctl 0.5.34+ and an authenticated organization,
+substitute your organization and a fresh name:
+
+```sh
+fly sprites create -o my-org build-tuner --skip-console
+fly sprites console -o my-org -s build-tuner
+```
+
+Inside that console, check the Linux prerequisites and follow
+[Build from clean clones](#build-from-clean-clones) through the offline run.
+Offline is the default even when a connector exists. To opt in, grant this
+Sprite access to OpenRouter under **Connectors** in the organization
+dashboard. Check the intended account with `sprite-env connectors find openrouter`.
+Set `MODEL` to the exact catalog ID of a JSON-capable model.
+Both price ceilings default to **zero**. This command permits only a
+zero-priced selection:
+
+```sh
+"$TUNER" tune --sprite-model "${MODEL:?choose a model}" --output "$RESULTS" --json
+```
+
+For a paid model, explicitly supply **both** nonnegative ceilings as
+decimal USD **per token**, not per million tokens. Set the values yourself
+before running. A cap alone cannot enable the connector.
+
+```sh
+"$TUNER" tune --sprite-model "${MODEL:?choose a model}" \
+  --max-prompt-usd-per-token "${PROMPT_CAP:?set prompt ceiling}" \
+  --max-completion-usd-per-token "${COMPLETION_CAP:?set completion ceiling}" \
+  --output "$RESULTS" --json
+```
+
+After [connected discovery](https://docs.fly.io/sprites/sprites-2/connectors.md),
+the agent uses these paths relative to the returned
+[Sprites 2 gateway](https://docs.fly.io/sprites/concepts/connectors.md):
+
+1. `GET /v1/models` once, within the elapsed budget. Require a unique exact
+   `data[].id`, `supported_parameters` containing `response_format` and
+   `max_tokens`, and nonnegative decimal strings for `pricing.prompt` and
+   `pricing.completion`. Missing, ambiguous or over-cap entries stop before
+   any completion. Per-request fees are unsupported.
+2. `POST /v1/chat/completions` at most three times, each requesting a JSON
+   object and at most 64 completion tokens. The gateway supplies credentials.
+   The request names one model, requires parameter support, disables provider
+   fallback and sends the caps in the router's per-million units. No tools,
+   redirects, retries, model substitution or user-supplied prompts. These
+   are unit price limits, not a total spend limit.
+
+Each attempt counts even on failure. `model_usage` in the JSON result and
+`experiment.json` has one entry per attempted completion, in order:
+`prompt_tokens`, `completion_tokens` and provider-reported `cost` in USD.
+The page shows the same values. Missing or unusable values are `null`
+("Not reported" on the page), distinct from zero. Usage from a decodable
+reply survives a malformed action or HTTP rejection. A timeout or unreadable
+response leaves unknown values; the agent never estimates cost. A reported
+token overrun, a charge against zero caps, or a cost above both reported
+token counts times their respective caps stops further work.
+
+After the default trial, the model can return `{"action":"try_2"}`,
+`{"action":"try_4"}` or `{"action":"stop"}`. Each alternative can run once.
+After a pair, `{"action":"confirm"}` is also allowed. Only that single
+field is accepted. A fixed prompt supplies the allowed choices, remaining
+budgets and verified worker/build/test measurements after each search pair.
+`stop` keeps defaults; `confirm` always uses
+the local three-pair rule. Missing access, invalid decisions and request
+failures end the run as incomplete. To exercise simulated responses locally:
+
+```sh
+python3 -B -m unittest discover -s bench -p test_agent.py -v
+```
+
+For a read-only view, set `run` to the printed evidence directory of the
+chosen run. Register just its new `public` directory, which contains only
+the static page, never the evidence parent or checkout:
+
+```sh
+sprite-env service register http --port 8080 --protocol http -- \
+  python3 -m http.server 8080 --directory "${run:?set run}/public"
+```
+
+From the operator terminal use `fly sprites info -o my-org -s build-tuner`
+to find the private URL. To share it publicly on this dedicated Sprite,
+`fly sprites config update -o my-org -s build-tuner --url-auth public`
+opens the HTTP service. Visitors can read the saved run; only the owner
+starts a new experiment from the console.
 
 ## Replay and retention
 

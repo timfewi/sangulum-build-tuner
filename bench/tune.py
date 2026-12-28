@@ -1,6 +1,7 @@
 """Compare default Blood workers with 2 and 4 on fresh local Sanguis forks."""
 
 import argparse
+import contextlib
 import json
 import os
 import signal
@@ -9,9 +10,11 @@ import tempfile
 import time
 from pathlib import Path
 
+from advisor import Advisor, MAX_CALLS, MODEL, price_cap
 from baseline import allocated, engine_path, executable, inputs
-from engine import Engine, ROOTS, object_bytes, require
+from engine import ENGINE_REVISION, Engine, ROOTS, object_bytes, require
 from prepare import PACKAGE_DIR, PROGRAM, commands
+from report import public_result, publish
 from workload import MAIN, ROOT, WORKLOADS, digest
 
 
@@ -19,6 +22,7 @@ WORKLOAD = WORKLOADS["tuner"]
 ALTERNATIVES = (2, 4)
 ROUNDS = 3
 MAX_SECONDS = 80
+MAX_TRIALS = 10
 
 
 def save(path: Path, data: dict):
@@ -37,29 +41,51 @@ def print_retention(run: Path):
           "shared reflink blocks may count more than once", flush=True)
 
 
-def search_and_confirm(trial):
+def meets_target(control, candidate):
+    build = candidate["build_ns"] * 100 <= control["build_ns"] * 95
+    cycle = candidate["build_ns"] + candidate["test_ns"] <= control["build_ns"] + control["test_ns"]
+    return build and cycle
+
+
+def search_and_confirm(trial, advisor=None):
+    measurements = []
+
     def checked(phase, jobs):
+        require(len(measurements) < MAX_TRIALS, "Trial budget exhausted")
         sample = trial(phase, jobs)
         require(sample["verified"] is True and sample["jobs"] == jobs and sample["phase"] == phase,
                 "Unverified or mismatched trial")
+        require(all(type(sample[k]) is int and sample[k] > 0 for k in ("build_ns", "test_ns")),
+                "Missing trial timing")
+        measurements.append({k: sample[k] for k in ("jobs", "build_ns", "test_ns")})
         return sample
 
     ratios = {}
-    for jobs in ALTERNATIVES:
-        control = checked("search", None)
+    remaining = {f"try_{jobs}": jobs for jobs in ALTERNATIVES}
+    control = checked("search", None)
+    while True:
+        allowed = [*remaining, *(["confirm"] if ratios else []), "stop"]
+        action = (advisor.choose(allowed, measurements, MAX_TRIALS - len(measurements))
+                  if advisor else allowed[0])
+        require(action in allowed, "Invalid search action")
+        if action == "stop":
+            return {"status": "inconclusive", "recommended_jobs": None, "stopped": True}
+        if action == "confirm":
+            break
+        jobs = remaining.pop(action)
+        if ratios:
+            control = checked("search", None)
         candidate = checked("search", jobs)
+        candidate["meets_target"] = meets_target(control, candidate)
         ratios[jobs] = candidate["build_ns"] / control["build_ns"]
     finalist = min(ratios, key=ratios.get)
-    pairs = []
+    results = []
     for index in range(ROUNDS):
         order = (None, finalist) if index % 2 else (finalist, None)
         pair = {jobs: checked(f"confirm-{index + 1}", jobs) for jobs in order}
-        pairs.append((pair[None], pair[finalist]))
-    confirmed = all(
-        candidate["build_ns"] * 100 <= control["build_ns"] * 95
-        and candidate["build_ns"] + candidate["test_ns"] <= control["build_ns"] + control["test_ns"]
-        for control, candidate in pairs
-    )
+        pair[finalist]["meets_target"] = meets_target(pair[None], pair[finalist])
+        results.append(pair[finalist]["meets_target"])
+    confirmed = all(results)
     return {
         "status": "confirmed" if confirmed else "inconclusive",
         "finalist_jobs": finalist,
@@ -165,6 +191,7 @@ class Experiment:
 
     def trial(self, phase, jobs):
         samples = self.report["samples"]
+        require(len(samples) < MAX_TRIALS, "Trial budget exhausted")
         name = f"trial-{len(samples) + 1:02}"
         sample = {"phase": phase, "branch": name, "jobs": jobs, "verified": False}
         samples.append(sample)
@@ -178,11 +205,12 @@ class Experiment:
             sample["growth_bytes"] = sample["allocated_bytes"] - sample["fork_allocated_bytes"]
         finally:
             start = time.monotonic_ns()
-            if name in self.engine.pending:
-                self.engine.call("inspect", name)
-            self.engine.call("drop", name)
-            sample["cleanup_ns"] = time.monotonic_ns() - start
-            self.checkpoint()
+            if time.monotonic() < self.engine.deadline:
+                if name in self.engine.pending:
+                    self.engine.call("inspect", name)
+                self.engine.call("drop", name)
+                sample["cleanup_ns"] = time.monotonic_ns() - start
+        require("cleanup_ns" in sample, "Elapsed budget exhausted")
         sample["verified"] = True
         self.checkpoint()
         print(f"{phase} jobs={jobs or 'default'}: build {sample['build_ns']/1e9:.3f}s, "
@@ -190,58 +218,108 @@ class Experiment:
         return sample
 
 
-def run_experiment(prog, description, evaluate, extra_scripts=()):
-    parser = argparse.ArgumentParser(prog=prog, description=description)
+def expire(*_):
+    raise RuntimeError("Elapsed budget exhausted")
+
+
+def run_experiment(prog, description, evaluate=None, extra_scripts=()):
+    parser = argparse.ArgumentParser(prog=prog, description=description, allow_abbrev=False)
     parser.add_argument("--engine", type=engine_path, default=os.getenv("SANGUIS_ENGINE"),
                         help="absolute engine executable (or SANGUIS_ENGINE)")
     parser.add_argument("--output", type=Path, default=Path.home() / "scratch",
                         help="existing evidence parent outside the checkout")
     parser.add_argument("--seconds", type=int, default=MAX_SECONDS, help="elapsed budget, 1–80 seconds")
+    if evaluate is None:
+        parser.add_argument("--json", action="store_true", help="print a redacted JSON result; progress goes to stderr")
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument("--offline", action="store_true", help="deterministic search, no connector (default)")
+        mode.add_argument("--sprite-model", metavar="PROVIDER/MODEL",
+                          help="opt in to an exact catalog model via Sprites 2; zero price caps by default")
+        for kind in ("prompt", "completion"):
+            parser.add_argument(f"--max-{kind}-usd-per-token", type=price_cap, metavar="USD",
+                                help=f"maximum USD per {kind} token; set both caps with --sprite-model")
     args = parser.parse_args()
+    model = getattr(args, "sprite_model", None)
+    if model is not None and not MODEL.fullmatch(model):
+        parser.error("Provide a provider/model slug")
+    caps = {}
+    if evaluate is None:
+        prompt, completion = args.max_prompt_usd_per_token, args.max_completion_usd_per_token
+        if prompt is not None or completion is not None:
+            if not model or prompt is None or completion is None:
+                parser.error("Price caps require --sprite-model and both token limits")
+            caps = {"prompt_cap": prompt, "completion_cap": completion}
     if not args.engine or not 1 <= args.seconds <= MAX_SECONDS:
         parser.error("Provide an engine executable and a budget of 1–80 seconds")
     directory = args.output.resolve()
     if not directory.is_dir() or directory.is_relative_to(ROOT):
         parser.error("Choose an existing results directory outside the checkout")
+    as_json = getattr(args, "json", False)
+    with contextlib.redirect_stdout(sys.stderr if as_json else sys.stdout):
+        report = execute_experiment(prog, args, directory, model, caps, evaluate, extra_scripts)
+    if as_json:
+        print(json.dumps(public_result(report), allow_nan=False))
+    elif evaluate is None and report["status"] != "incomplete":
+        print(f"{report['status']}: " + (f"BLOOD_JOBS={report['recommended_jobs']}"
+                                       if report["recommended_jobs"] else "keep the default"))
+    return None if report["status"] == "incomplete" else report
+
+
+def execute_experiment(prog, args, directory, model, caps, evaluate, extra_scripts):
     os.umask(0o077)
     run = Path(tempfile.mkdtemp(prefix="work.", dir=directory))
     print(f"Evidence: {run}", flush=True)
     start = time.monotonic()
-    report = {"experiment": prog, "status": "incomplete", "seconds": args.seconds, "model_calls": 0, "samples": []}
-    save(run / "experiment.json", report)
+    report = {
+        "experiment": prog, "status": "incomplete", "seconds": args.seconds, "samples": [],
+        "mode": "sprite" if model else "offline", "actions": [], "model_calls": 0, "model_usage": [],
+        "model_limit": MAX_CALLS if model else 0, "trial_limit": MAX_TRIALS,
+        "discovery_ns": 0, "model_ns": 0, "engine_target": ENGINE_REVISION,
+    }
+    deadline = start + args.seconds
+    previous = signal.signal(signal.SIGALRM, expire)
     try:
+        signal.setitimer(signal.ITIMER_REAL, args.seconds)
+        save(run / "experiment.json", report)
         info = inputs(run, "tuner", args.engine)
+        if model:
+            info.pop("invocation")
         info["engine_sha256"] = digest(Path(args.engine))
-        for script in ("bench/engine.py", "bench/prepare.py", "bench/tune.py", *extra_scripts):
+        for script in ("bench/engine.py", "bench/prepare.py", "bench/tune.py",
+                       "bench/advisor.py", "bench/report.py", *extra_scripts):
             info["runner_sha256"][script] = digest(ROOT / script)
         save(run / "inputs.json", info)
-        engine = Engine(args.engine, run, info["revision"], start + args.seconds)
+        engine = Engine(args.engine, run, info["revision"], deadline)
         require(engine.sha256 == info["engine_sha256"], "Engine changed before preparation")
         experiment = Experiment(engine, info, report)
         experiment.prepare()
-        decision = evaluate(experiment)
+        if evaluate is None:
+            advisor = Advisor(model, report, engine.deadline, **caps) if model else None
+            decision = search_and_confirm(experiment.trial, advisor)
+        else:
+            decision = evaluate(experiment)
         engine.call("inspect", "original")
         require(digest(Path(args.engine)) == info["engine_sha256"], "Engine changed during comparison")
-        require(time.monotonic() <= engine.deadline, "Elapsed budget exhausted")
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        require(time.monotonic() <= deadline, "Elapsed budget exhausted")
         report.update(decision)
     except Exception as error:
         report["error"] = str(error)
         print(f"Incomplete: {error}", file=sys.stderr)
-        return None
     finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
         report["elapsed_s"] = time.monotonic() - start
         save(run / "experiment.json", report)
+        if evaluate is None:
+            publish(run, report)
         print_retention(run)
     return report
 
 
 def main():
-    report = run_experiment("sanguis tune", __doc__, lambda experiment: search_and_confirm(experiment.trial))
-    if report is None:
-        return 1
-    print(f"{report['status']}: " + (f"BLOOD_JOBS={report['recommended_jobs']}"
-                                   if report["recommended_jobs"] else "keep the default"))
-    return 0
+    report = run_experiment("sanguis tune", __doc__)
+    return 1 if report is None else 0
 
 
 if __name__ == "__main__":
