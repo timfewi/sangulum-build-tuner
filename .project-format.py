@@ -3,10 +3,52 @@
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+
+def blood_whitespace(source: bytes) -> bytes:
+    """Apply EditorConfig whitespace rules outside Blood literals."""
+
+    def replace(token: re.Match[bytes]) -> bytes:
+        if token["indent"] is not None:
+            return token[0].expandtabs(4)
+        if token["newline"] is not None:
+            return b"\n"
+        return token[0].rstrip(b" \t")
+
+    formatted = re.sub(
+        rb'//[^\r\n]*|r(?P<hashes>#*)".*?"(?P=hashes)|""".*?"""'
+        rb"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
+        rb"|(?P<indent>^[ \t]+)(?=\S)|(?P<newline>[ \t]*\r?\n)",
+        replace,
+        source + b"\n",
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    return formatted.rstrip(b"\n") + b"\n"
+
+
+def format_blood(files: list[str], check: bool) -> bool:
+    clean = True
+    for name in files:
+        if name not in ("package.blood", "fixtures/tiny/package.blood") and not (
+            name.startswith(("src/", "fixtures/tiny/src/")) and name.endswith(".blood")
+        ):
+            continue
+        path = Path(name)
+        source = path.read_bytes()
+        formatted = blood_whitespace(source)
+        if source == formatted:
+            continue
+        if check:
+            print(f"{name}: not formatted", file=sys.stderr)
+            clean = False
+        else:
+            path.write_bytes(formatted)
+    return clean
 
 
 def commands(language: str, check: bool, files: list[str]) -> list[list[str]]:
@@ -121,7 +163,8 @@ def main() -> int:
         files = sorted(
             name.removeprefix("./") for name in scan.stdout.decode().split("\0") if name
         )
-        plan = commands(args.language, args.mode == "check", files)
+        check = args.mode == "check"
+        plan = commands(args.language, check, files)
         for command in plan:
             if shutil.which(command[0]) is None:
                 print(
@@ -129,6 +172,8 @@ def main() -> int:
                     file=sys.stderr,
                 )
                 return 127
+        if not format_blood(files, check):
+            return 1
         for command in plan:
             result = subprocess.run(command, check=False)
             if result.returncode:

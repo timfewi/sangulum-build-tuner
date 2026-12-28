@@ -1,5 +1,8 @@
 .devenv/
 .direnv/
+.blood/
+/build/
+/sanguis
 /.env
 /secrets.enc.yaml
 /.tabula/state.json

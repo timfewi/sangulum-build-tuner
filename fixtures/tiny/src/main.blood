@@ -1,0 +1,14 @@
+namespace tiny
+
+priv fn twice(value: u64) -> u64 {
+    value * 2
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${twice(21)}\n")?
+}
+
+test "doubles zero and a positive input" {
+    assert twice(0) == 0
+    assert twice(17) == 34
+}

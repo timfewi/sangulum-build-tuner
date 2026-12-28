@@ -1,18 +1,122 @@
 # Sanguis Build Tuner
 
-The [README](../README.md) describes the planned build experiments and
-the boundary with the Sanguis Engine CLI. The current checkout contains
-development tooling and [Blood guidance](../.agents/skills/blood/SKILL.md).
-The vendored examples are not part of a tuner implementation.
+The [README](../README.md) describes the native CLI, local build experiments
+and the boundary with the Sanguis Engine CLI. The vendored
+[Blood guidance](../.agents/skills/blood/SKILL.md) and its examples are
+upstream resources, outside the package and formatter.
+
+## Native CLI
+
+The [manifest](../package.blood) restricts sources to `src` and capabilities
+to environment, standard I/O and process execution. Keep its toolchain pin in sync with
+[devenv](../devenv.nix) and regenerate the [lock](../package.lock) with
+`blood pkg lock` when dependencies change. Recipes use `--frozen`.
+
+[Main](../src/main.blood) uses Blood's `cli` parser. No arguments or `--help`
+show usage; `--version` prints the application version. Keep it aligned with
+the manifest. `tune` runs the project Python runner via literal argv from
+`DEVENV_ROOT` and propagates its exit status. [CLI tests](../src/main_tests.blood)
+exercise `main` with in-memory arguments and captured output.
+
+## Engine comparison
+
+The [v1 client](../bench/engine.py) uses the configured absolute executable
+and a private engine home. It validates version, operation, status, lineage,
+roots, ordered run IDs, argv and log paths. Raw JSON replies and per-command
+metrics go to `operations.jsonl`; logs are copied by sequence before drop.
+Unresolved or malformed responses abort the comparison. The engine is for
+trusted workloads; host tools and undeclared locations may be shared.
+
+The engine imports a committed revision. [Setup](../bench/prepare.py) copies
+the allowlisted working snapshot into a new `tuner-input` directory there,
+then builds, tests and runs the original before publication. The runner
+checks the captured results and both original and edited source hashes.
+The Git revision alone does not identify an uncommitted workload.
+Setup and trials share literal argv. Trials enter `tuner-input` with GNU
+`env -C` and build and probe `./program`. Only the client uses the reported
+workspace path to verify the binary. No branch path rewriting is required.
+
+The [runner](../bench/tune.py) alternates default and 2, then default and 4,
+selecting the smallest paired build-time ratio. Only the build gets a worker
+override. Three fresh pairs alternate order. Each must reduce build duration
+by at least 5% without increasing combined build and test duration. Otherwise
+keep the default. [Contract and decision tests](../bench/test_engine.py)
+cover invalid responses, stale history, incomplete trials and regressions.
+
+The limit is ten serial forks and 80 seconds with zero model calls. Allow
+up to one extra second to inspect interrupted work and three for cleanup.
+Setup, fork, build, test, probe and cleanup have separate timings. Engine
+reported command times drive the comparison. `fork_allocated_bytes` and
+`allocated_bytes` count blocks in just the current workspace and six private
+roots before and after the edit cycle. `growth_bytes` is the difference.
+Separate engine snapshots and logs are excluded; reflinks can share blocks.
+After saving the final report, including on incomplete runs, both commands
+print the retained directory and its allocated bytes. One untimed scan
+counts the whole tree including snapshots, deduplicating hard-linked inodes
+but not shared extents. Later replays change that total.
+
+## M2 replay
+
+The [integration check](../bench/check_replay.py) deliberately introduces a
+syntax error. After dropping the branch it requests replay by run ID, checks
+the failed exit, diagnostics, lineage, argv and pre-command package-cache
+marker, then repairs and exercises the new branch. It compares child roots
+with reported paths, checks the live source branch for writes during build
+replay and verifies probe replay after drop. M1 tuning needs no replay call.
+The dedicated failure and rebuild commands use Blood's compact diagnostics;
+variable `peak_rss_bytes` in measurement JSON would change the log hash.
+The engine always receives `--json`. Any changed replay outcome fails.
+
+Each invocation creates a separate home. The [terminal handoff](../README.md#hand-off-a-failed-build)
+uses that same home and the original failed run ID after the controller exits.
+Only the new workspace from `inspect` is repaired. M2 keeps pre-exec inputs after drop;
+only explicit collection ends replay. Review `list` and `gc --dry-run` in
+that home before `gc --collect`. Named bases require `--expire`; see the
+[retention procedure](../README.md#preview-and-clean-expired-data). No automatic GC.
+
+## Local measurements
+
+The [workloads](../bench/workload.py) allowlist package files, test names,
+one edit site in `src/main.blood` and exact stdout before and after the edit.
+The [tiny program](../fixtures/tiny/src/main.blood) changes `42` to `44`.
+Its [manifest](../fixtures/tiny/package.blood) and [lock](../fixtures/tiny/package.lock)
+need no external packages. The tuner edit changes only the `--help` title.
+
+The [local runner](../bench/baseline.py) uses a fresh absolute Blood cache
+per case, default compiler workers and object caching, a private home, temp
+and output, and no daemon or test verdict reuse. Build and native tests use
+the release profile with `--frozen`. The output probe runs the actual binary.
+[Guard tests](../bench/test_workload.py) cover stale output, test substitution,
+the one-file edit and engine path selection. There is no engine invocation.
+
+- `clean`: edited input, empty Blood cache; OS page cache is uncontrolled.
+- `warm`: build and verify the original, edit, then rebuild in place.
+- `noop`: build and verify the edited input, then repeat without writing it.
+- `worktree`: prepare the original, then build the edited snapshot in a detached Git checkout with the same case-local cache, fresh output and a different path.
+
+`worktree.isolate` creates a private bare clone without hard links to avoid
+writing primary Git metadata. `worktree.add` measures the checkout itself.
+`linked_source_copy_ns` measures the additional allowlisted input copy within
+`linked_setup_ns`. These costs and removal are included in `total_ns`.
+
+All trials finish on identical edited bytes. `prepare.*`, `worktree.*` and
+`trial.*` steps are separate. Elapsed time is monotonic; CPU and peak RSS are
+Linux `wait4` values per command, not combined resident memory. Disk samples
+count allocated file blocks under state (including the private Git clone),
+cache and linked checkout, not unique physical extents. `total_ns` includes per-case
+setup, instrumentation and cleanup, excluding initial snapshot collection.
+Each run is one observation per selected case, not a speed estimate.
 
 ## Source entrypoints
 
 - [Agent instructions](../AGENTS.md): working rules.
-- [Toolchain](../devenv.nix) declares development packages.
+- [Toolchain](../devenv.nix) pins Linux Blood archives by SHA-256, patching only the compiler to preserve `std-store`.
+- [devenv.lock](../devenv.lock) pins nixpkgs for `BLOOD_CC` (Clang).
 - [Doctor](../.project-doctor.py): setup and prerequisite checks.
 - [Pre-commit](../.husky/pre-commit) runs the fast [checks](../.project-checks.json).
-- [Formatter](../.project-format.py): excludes vendored Blood files from [Biome](../biome.json).
-- [Recipes](../Justfile): `just verify` includes fast checks. Application recipes are placeholders.
+- [Formatter](../.project-format.py): Blood whitespace follows [EditorConfig](../.editorconfig); [Biome](../biome.json) handles supported formats.
+- [Recipes](../Justfile): `start` runs from source, `test` passes Blood selectors through, `build` writes `build/sanguis`, and `check-replay` runs the opt-in M2 check.
+- [Checks](../.project-checks.json): fast includes Blood check, lint and tests; `just verify` also builds and evaluates both [flake](../flake.nix) formatter targets.
 
 ## Local table
 

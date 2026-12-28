@@ -23,12 +23,70 @@
       "profiles": ["fast", "full"]
     },
     {
+      "name": "blood-check",
+      "argv": ["blood", "--frozen", "check"],
+      "requires": ["blood"],
+      "timeout_seconds": 120,
+      "profiles": ["fast", "full"]
+    },
+    {
+      "name": "blood-lint",
+      "argv": ["blood", "--frozen", "lint"],
+      "requires": ["blood"],
+      "timeout_seconds": 120,
+      "profiles": ["fast", "full"]
+    },
+    {
+      "name": "test",
+      "argv": ["just", "test"],
+      "requires": ["just", "blood", "clang"],
+      "timeout_seconds": 120,
+      "profiles": ["fast", "full"]
+    },
+    {
+      "name": "fixture-test",
+      "cwd": "fixtures/tiny",
+      "argv": ["blood", "--frozen", "test"],
+      "requires": ["blood", "clang"],
+      "timeout_seconds": 120,
+      "profiles": ["fast", "full"]
+    },
+    {
+      "name": "workload-guards",
+      "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "bench"],
+      "requires": ["python3"],
+      "timeout_seconds": 30,
+      "profiles": ["fast", "full"]
+    },
+    {
+      "name": "build",
+      "argv": ["just", "build"],
+      "requires": ["just", "blood", "clang", "mkdir"],
+      "timeout_seconds": 900,
+      "profiles": ["full"]
+    },
+    {
       "name": "flake-check",
-      "argv": ["nix", "flake", "check", "--no-write-lock-file", "."],
+      "argv": [
+        "nix",
+        "flake",
+        "check",
+        "--all-systems",
+        "--no-warn-dirty",
+        "--no-write-lock-file",
+        "."
+      ],
       "requires": ["nix"],
       "timeout_seconds": 900,
       "profiles": ["full"]
     }
   ],
-  "watch_ignore": [".devenv", ".direnv", "result", "result-*"]
+  "watch_ignore": [
+    ".blood",
+    ".devenv",
+    ".direnv",
+    "build",
+    "result",
+    "result-*"
+  ]
 }

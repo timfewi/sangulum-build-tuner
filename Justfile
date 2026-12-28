@@ -35,20 +35,26 @@ tabula-view:
 
 # ── Development ───────────────────────────────────────────────────────────────
 
-# Configure this recipe with the project's actual start command.
+# Run the development CLI with the supplied arguments.
 [group('Development')]
 start *args:
-    @printf '%s\n' 'blocked: configure just start with the actual project command.' >&2; exit 2
+    @blood --frozen run -- "$@"
 
-# Configure this recipe with the project's actual test command.
+# Run Blood tests, or pass --list to inspect discovery.
 [group('Development')]
 test *args:
-    @printf '%s\n' 'blocked: configure just test with the actual project command.' >&2; exit 2
+    @blood --frozen test "$@"
 
-# Configure this recipe with the project's actual build command.
+# Build the native CLI at build/sanguis.
 [group('Development')]
 build *args:
-    @printf '%s\n' 'blocked: configure just build with the actual project command.' >&2; exit 2
+    @mkdir -p build
+    @blood --frozen build -o build/sanguis "$@"
+
+# Measure a local Blood workload (fixture or tuner) in a private scratch directory.
+[group('Development')]
+baseline workload *args:
+    @python3 -B bench/baseline.py "$@"
 
 # ── Checks ────────────────────────────────────────────────────────────────────
 
@@ -56,6 +62,11 @@ build *args:
 [group('Checks')]
 check *args:
     @project-check fast "$@"
+
+# Exercise the public M2 replay contract with a local engine.
+[group('Checks')]
+check-replay *args:
+    @python3 -B bench/check_replay.py "$@"
 
 # Run the full project checks.
 [group('Checks')]
