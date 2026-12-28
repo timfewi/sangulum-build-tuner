@@ -89,6 +89,8 @@ def native_call(reply, model, allowed):
 
 
 class NativeAdvisor(Advisor):
+    before_request = None
+
     def decide(self, messages, allowed):
         tools = [{"type": "function", "function": {
             "name": STEP, "description": "Choose only the next step.",
@@ -97,6 +99,9 @@ class NativeAdvisor(Advisor):
                 "properties": {"action": {"type": "string", "enum": allowed}},
             },
         }}]
+        if "admission" in self.report:
+            require(self.before_request is not None, "Missing admission check")
+            self.before_request()
         try:
             reply, usage = self.complete(messages, tools=tools, tool_choice="required", reasoning={"effort": "none"})
         except ValueError:
@@ -154,7 +159,10 @@ class Bridge:
     def __init__(self, command, advisor, identity):
         self.command, self.advisor, self.identity = command, advisor, identity
         self.events = []
-        self.messages = [{"role": "system", "content": LEGEND}]
+        legend = LEGEND
+        if isinstance(advisor.report, dict) and "admission" in advisor.report:
+            legend += " Machine values are capped project budgets, not measured usage."
+        self.messages = [{"role": "system", "content": legend}]
         self.ids = []
         self.proc = None
         self.done = False

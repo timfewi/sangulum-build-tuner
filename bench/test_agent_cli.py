@@ -46,6 +46,7 @@ class ScriptedEngine:
 
     def __init__(self, directory, deadline, fault, search_ms):
         self.directory, self.cleanup_deadline, self.fault = directory, deadline, fault
+        self.home = directory
         self.search_ms = {f"trial-{i:02}": pair for i, pair in enumerate(search_ms, 1)}
         self.objects, self.pending, self.steps = {}, {}, []
         self.elapsed_ms = 0
@@ -54,7 +55,7 @@ class ScriptedEngine:
         return self.output, ""
 
     def call(self, operation, name, *, parent=None, argv=None):
-        folder = self.directory / name
+        folder = self.home / name
         workspace = folder / "source"
         source = workspace / PACKAGE_DIR
         binary = source / PROGRAM
@@ -64,7 +65,7 @@ class ScriptedEngine:
                        env=roots, copy_mode="full")
             self.objects[name] = obj
             if parent:
-                shutil.copytree(self.directory / parent["name"], folder)
+                shutil.copytree(self.home / parent["name"], folder)
                 if parent["name"] == "unbuilt" and self.fault == "inherited":
                     (folder / ROOTS[0] / "old").touch()
                 return obj
@@ -79,7 +80,7 @@ class ScriptedEngine:
                 (folder / ROOTS[0] / "warm").touch()
                 obj["run"] = dict(run_id=PRIVATE, duration_ns=3)
                 outputs = ['{"ok":true}', json.dumps(suite()), WORKLOAD.original]
-                self.output = "\n".join(compact(dict(phase=k, argv=a, env=roots, exit=0, timed_out=False,
+                self.output = "\n".join(compact(dict(phase=k, argv=a, env=roots, cwd=str(source), exit=0, timed_out=False,
                                                      elapsed_ns=1, stdout=out, stderr=""))
                                         for (k, a), out in zip(commands().items(), outputs, strict=True))
             return obj
@@ -119,7 +120,7 @@ class ScriptedEngine:
         return dict(run=dict(duration_ns=ms * 1_000_000, run_id=PRIVATE))
 
 
-class AgentTests(unittest.TestCase):
+class AgentCase(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch("prepare.executable", return_value=sys.executable))
@@ -153,7 +154,7 @@ class AgentTests(unittest.TestCase):
         response = Mock(status=200)
         if method == "GET":
             self.assertEqual(path, "/gateway/v1/models")
-            self.assertFalse(self.admit.called)
+            self.assertEqual(self.admit.called, bool(self.budget))
             response.read.return_value = catalog(self.entry)
         else:
             self.assertEqual((method, path), ("POST", "/gateway/v1/chat/completions"))
@@ -166,13 +167,14 @@ class AgentTests(unittest.TestCase):
             response.read.return_value = data if isinstance(data, bytes) else compact(data).encode()
         return response
 
-    def dispatch(self, *script, offline=False, real=False, seconds=75, human=False, cap=None, output=None):
+    def dispatch(self, *script, offline=False, real=False, seconds=75, human=False, cap=None, output=None, budget=()):
+        self.budget = budget
         self.script = list(script)
         self.admit.reset_mock()
         self.posts.clear()
         self.engine = None
         existing = set(self.directory.iterdir())
-        args = ["agent", "--engine", sys.executable, "--output", str(self.directory), "--seconds", str(seconds)]
+        args = ["agent", "--engine", sys.executable, "--output", str(self.directory), "--seconds", str(seconds), *budget]
         if not human:
             args.append("--json")
         args.extend(["--offline"] if offline else ["--sprite-model", MODEL, "--pi-modules", MODULES or "/missing"])
@@ -218,6 +220,8 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(assistant, dict(role="assistant", content=None, tool_calls=[call]))
         self.assertEqual((feedback["role"], feedback["tool_call_id"]), ("tool", key))
 
+
+class AgentTests(AgentCase):
     def test_regression_switch_and_three_new_pairs(self):
         data = self.invoke("try_2", self.switch, "confirm")
         self.assertEqual((data["status"], data["recommendation"]), ("confirmed", "try_fresh"))
@@ -778,6 +782,12 @@ class CgroupTests(unittest.TestCase):
         self.group("worker", {})
         self.check("0::/worker\n", [{}, {}], [8, 8192])
         self.check("1:cpu:/worker\n", [], [8, 8192])
+
+    def test_admission_rejects_a_disappearing_cgroup(self):
+        self.group("", {})
+        self.check("0::/missing\n", [{}], [8, 8192])
+        with self.assertRaises(FileNotFoundError):
+            baseline.resources(strict=True)
 
     def test_membership_and_control_cannot_escape_the_mount(self):
         self.group("", {})

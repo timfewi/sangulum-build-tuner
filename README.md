@@ -15,7 +15,7 @@ Choose **one** mode after [building](#build-from-clean-clones).
 and external Pi SDK. The offline control runs the same self-build without
 Node, Pi or network access. Neither mode runs at startup.
 
-Supported engine: [1a70ea1e9b38ec424e8eafd4ff3be8d72a286690](https://github.com/timfewi/sangulum-engine/tree/1a70ea1e9b38ec424e8eafd4ff3be8d72a286690).
+Supported engine: [8b62c2d04e2c8c23394c741b7170b4711cfcb4c6](https://github.com/timfewi/sangulum-engine/tree/8b62c2d04e2c8c23394c741b7170b4711cfcb4c6).
 The existing worker comparison and its read-only report are also available:
 
 ```sh
@@ -94,7 +94,7 @@ Use the Linux setup above and a clean clone of this published project.
 outside the checkout. The command accepts only the `incremental` objective.
 
 ```sh
-"$TUNER" agent --offline --output "$RESULTS" --json
+"$TUNER" agent --offline --engine "$SANGULUM_ENGINE" --output "$RESULTS" --json
 ```
 
 For model-led search, provide a trusted Node (22.19+; tested on 24) and
@@ -112,7 +112,7 @@ to the absolute directory above. Alternatively export `SANGULUM_PI_MODULES`
 and omit `--pi-modules`.
 
 ```sh
-"$TUNER" agent --sprite-model "${MODEL:?choose a model}" \
+"$TUNER" agent --sprite-model "${MODEL:?choose a model}" --engine "$SANGULUM_ENGINE" \
   --pi-modules "${PI_MODULES:?set the absolute node_modules directory}" \
   --output "$RESULTS" --json
 ```
@@ -173,9 +173,10 @@ through the current group, including limits above an unlimited child.
 Per-trial CPU and peak RSS are summed CPU time and maximum RSS
 from the three waited engine CLI commands. Disk counts allocated workspace
 and private root blocks before drop; shared extents may count repeatedly.
-These are observations, not enforced resource limits. Only `result.json`
-is redacted. Keep the printed evidence directory private: it includes
-inputs, logs, bases and replay data. Interrupted work can remain there.
+These observations do not enforce resource limits. Only `result.json`
+is redacted. Keep the printed evidence directory private. Without
+[project budgets](#agent-project-budgets), the agent retains replay inputs
+after drop. Interrupted work can remain there.
 
 For `agent`, `tune` and the replay check, use a real directory outside the
 checkout, without symlinks or `..`, on Linux with `/proc/self/fd`. Give
@@ -207,7 +208,69 @@ modules directory to include the real Pi transport tests.
 
 ```sh
 python3 -B -m unittest discover -s bench -p test_agent_cli.py -v
+python3 -B -m unittest discover -s bench -p test_admission.py -v
 ```
+
+### Agent project budgets
+
+For either mode, omit all three options or supply each exactly once.
+Use positive ASCII decimal integers without signs or leading zeros. The
+maxima are 65,536 CPU units and 1,073,741,824 MiB each for memory and disk.
+Use the absolute paths from [setup](#build-from-clean-clones). Choose one:
+
+```sh
+"$TUNER" agent --offline --engine "$SANGULUM_ENGINE" --output "$RESULTS" \
+  --cpu 2 --memory-mib 1024 --disk-mib 1280 --json
+
+"$TUNER" agent --sprite-model "${MODEL:?choose a model}" \
+  --pi-modules "${PI_MODULES:?set the absolute node_modules directory}" \
+  --engine "$SANGULUM_ENGINE" --output "$RESULTS" \
+  --cpu 2 --memory-mib 1024 --disk-mib 1280 --json
+```
+
+Budgeted runs require Engine CLI v1 `limits`, `list` and `gc`, and exclusive
+use of the new private home. The prepared control requires at least 1 CPU
+unit, 640 MiB memory and 1,280 MiB project disk. One serial slot reserves
+1 CPU unit, 384 MiB memory and 256 MiB of writes per command. The disk
+forecast adds 192 MiB per planned copy or capture, increasing with measured
+root sizes, plus 1 MiB for completion records. The initial five copies and
+command therefore need 1,217 MiB free within the budget. Actual usage can
+exceed estimates. A slot does not set Blood's worker count or limit child
+processes. Use external controls for hard ceilings.
+
+The agent checks CPU affinity, physical RAM, visible cgroup v2 ceilings,
+free disk and Engine disk charges. It starts with an empty home and idle,
+disabled policy, then sets and reads back the policy before setup. Checks
+surround `prepare`, `fork` and `exec` and precede every model request.
+Rejection blocks the next request or trial. The model receives capped
+project budgets and verified measurements. The same time, call and paired
+confirmation rules apply.
+
+In `result.json`, `admission.requested` holds the project budgets, `policy`
+the proposed settings, `reservations` the latest sampled Engine counters
+and `visible` the latest host estimate. Idle samples cannot establish peak
+reservations. `usage` gives waited prepare/fork/exec CLI CPU and maximum
+RSS, sampled Engine disk bytes and receipted input count. `decision`,
+`last_check` and `blocked_by` describe admission separately from the build
+verdict. Missing observations are `null`. Keep `admission.jsonl` private.
+
+**Budgeted trials permanently lose replay after collection.** The agent
+checks the exact inventory and idle policy before and after each drop.
+It rechecks copied log hashes and matches the three verified build, test
+and probe input IDs against the drop, two GC previews and the collection
+receipt, then requires an empty preview. GC acts on the entire home.
+Previews do not lock it.
+Never share or reuse that home. The agent retains bases and copied logs.
+Only after final verification and an idle check does it clear its own
+policy and verify the disabled state. `tune` and `check-replay` retain
+their replay inputs.
+
+An unsupported or busy Engine, changed policy, unexpected input or failed
+cleanup ends the run as `incomplete` with no recommendation. Earlier inputs
+may already be gone. A branch, reservations or policy may remain. With the
+same binary and the printed directory's `engine/` as `SANGULUM_HOME`, check
+`limits --json` and wait for idle before [reviewing retained objects](#preview-and-clean-expired-data).
+Preserve unknown state.
 
 ## Tune the local build
 
@@ -220,7 +283,7 @@ devenv shell -- just start tune --engine "$PWD/../sangulum-engine/build/sangulum
 
 `sangulum tune` takes an absolute engine executable via `--engine` or
 `SANGULUM_ENGINE`. Both projects normally build `sangulum`. The tuner runs the local
-[engine CLI v1](https://github.com/timfewi/sangulum-engine/blob/1a70ea1e9b38ec424e8eafd4ff3be8d72a286690/docs/cli-v1.md)
+[engine CLI v1](https://github.com/timfewi/sangulum-engine/blob/8b62c2d04e2c8c23394c741b7170b4711cfcb4c6/docs/cli-v1.md)
 on trusted inputs. It prepares the unedited tuner once, then compares default
 Blood workers against 2 and 4 on fresh writable forks. Each fork receives
 the same one-file edit, release build, full release tests and output check.
@@ -375,7 +438,7 @@ starts a new experiment from the console.
 
 ## Replay and retention
 
-The supported engine includes the [replay contract](https://github.com/timfewi/sangulum-engine/blob/1a70ea1e9b38ec424e8eafd4ff3be8d72a286690/docs/cli-v1.md#checkpoints-and-replay-additive-v1-operations)
+The supported engine includes the [replay contract](https://github.com/timfewi/sangulum-engine/blob/8b62c2d04e2c8c23394c741b7170b4711cfcb4c6/docs/cli-v1.md#checkpoints-and-replay-additive-v1-operations)
 introduced in M2. Check it in a **new** private home with the engine from setup:
 
 ```sh
@@ -527,7 +590,7 @@ waves may already be gone. Start a new case rather than resuming one.
 
 ### Budgeted release waves
 
-The supported engine includes [project admission](https://github.com/timfewi/sangulum-engine/blob/1a70ea1e9b38ec424e8eafd4ff3be8d72a286690/docs/cli-v1.md#project-admission).
+The supported engine includes [project admission](https://github.com/timfewi/sangulum-engine/blob/8b62c2d04e2c8c23394c741b7170b4711cfcb4c6/docs/cli-v1.md#project-admission).
 Older binaries without `limits` fail the budgeted preflight before any
 build. Use the engine from the builder and the same `TESTED_SHA256`,
 clean `input` clone, `rev` and `RESULTS` [as above](#optional-tuner-release-benchmark).
@@ -817,7 +880,7 @@ pin=$(python3 -B bench/build_linux.py --engine-revision)
   umask 077
   git --no-replace-objects -c tar.umask=0002 -C ../engine archive --format=tar "$pin" > "$results/engine.tar"
   test "$(git get-tar-commit-id < "$results/engine.tar")" = "$pin"
-  printf '%s  %s\n' 53145de596f62c76bafb7e35bf24bcf75a96257c43aef4b93b10dfd03ce65945 \
+  printf '%s  %s\n' 875cc32fe35bd30f60eb82b016ab636b4f6921ebb85c7b5e5a507228204d925e \
     "$results/engine.tar" | sha256sum -c -
   mkdir "$results/source"
   tar -xf "$results/engine.tar" -C "$results/source"
@@ -827,7 +890,7 @@ pin=$(python3 -B bench/build_linux.py --engine-revision)
 ## Optional M3 shared builds
 
 The separate [benchmark](bench/measure_m3.py) uses the
-[M3 recipe contract](https://github.com/timfewi/sangulum-engine/blob/1a70ea1e9b38ec424e8eafd4ff3be8d72a286690/docs/cli-v1.md#optional-shared-builds).
+[M3 recipe contract](https://github.com/timfewi/sangulum-engine/blob/8b62c2d04e2c8c23394c741b7170b4711cfcb4c6/docs/cli-v1.md#optional-shared-builds).
 Ordinary tuning stays offline by default and never enables build sharing.
 If the engine detects cache corruption, it disables reuse across the entire
 cache root. A run missing a required hit cannot qualify for comparison.
@@ -928,7 +991,7 @@ The driver checks `tcc` against SHA-256
 `9d49c20e1a050937b4d2aa85312f58990c6f658fde623dcb8fc9dcc29677e901`.
 An existing private full bundle works too: set `SANGULUM_VM_DIR` to it and
 run just the `systemd-run` command. For `--backend firecracker`, follow the
-[image setup](https://github.com/timfewi/sangulum-engine/blob/1a70ea1e9b38ec424e8eafd4ff3be8d72a286690/docs/firecracker.md#local-setup)
+[image setup](https://github.com/timfewi/sangulum-engine/blob/8b62c2d04e2c8c23394c741b7170b4711cfcb4c6/docs/firecracker.md#local-setup)
 in `$results/source`. Use the full bundle with `tcc`, `kernel`, `initrd`,
 `mkfs`, `setpriv` and `firecracker`, its host tool closures and read/write
 KVM access. Required files must be regular files, not symlinks.
@@ -990,9 +1053,9 @@ inputs, case, count, concurrency and monitoring settings. See the
 
 ### Experimental direct Linux KVM
 
-The [pinned CLI v1](https://github.com/timfewi/sangulum-engine/blob/1a70ea1e9b38ec424e8eafd4ff3be8d72a286690/docs/cli-v1.md#experimental-kvm-backend)
+The [pinned CLI v1](https://github.com/timfewi/sangulum-engine/blob/8b62c2d04e2c8c23394c741b7170b4711cfcb4c6/docs/cli-v1.md#experimental-kvm-backend)
 includes an experimental direct monitor. Build with Linux x86-64 KVM
-headers. Use the [guest setup](https://github.com/timfewi/sangulum-engine/blob/1a70ea1e9b38ec424e8eafd4ff3be8d72a286690/README.md#local-vm-forks)
+headers. Use the [guest setup](https://github.com/timfewi/sangulum-engine/blob/8b62c2d04e2c8c23394c741b7170b4711cfcb4c6/README.md#local-vm-forks)
 in `$results/source`, then run the TinyCC command above with `--backend kvm`
 and `--vm-dir` pointing to the bundle. An incompatible CLI fails (1).
 Only a compatible, successful capability reply
@@ -1138,7 +1201,7 @@ repeat. Check its backend, `run_ids`, latest `run` and, for guests, `vm.sequence
 and `vm.generation`.
 An interrupted preparation may publish nothing; a lost reply does not prove
 rollback. Preserve the logs before retiring branches or bases. Follow
-[VM recovery](https://github.com/timfewi/sangulum-engine/blob/1a70ea1e9b38ec424e8eafd4ff3be8d72a286690/docs/firecracker.md#recovery)
+[VM recovery](https://github.com/timfewi/sangulum-engine/blob/8b62c2d04e2c8c23394c741b7170b4711cfcb4c6/docs/firecracker.md#recovery)
 and use a new trace for any later measurement.
 
 ## Local baseline

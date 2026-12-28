@@ -26,14 +26,16 @@ Only [TinyCC traces](engine.md#tinycc-backend-traces) offer VM backends.
 
 ## Self-build agent
 
-Both [agent](../bench/agent.py) modes share [HEAD and CLI checks](../bench/self_build.py),
-[confirmation](../bench/tune.py), ten trials and 75 seconds including evidence.
-[Estimates](../bench/baseline.py) count visible v2 cgroups once. Fresh forks
-an unbuilt import. Offline tries 2 then 4. The [Pi host](../bench/pi_host.py)
-requires one `choose_step` with one allowed action and a unique ID. Rebuild
-history from those fields. Check [tool projections](../bench/pi_agent.mjs)
-and exit. Failure codes stay private. See
-[setup](../README.md#run-the-agent) and [mock tests](../bench/test_agent_cli.py).
+[Agent](../bench/agent.py): [HEAD checks](../bench/self_build.py),
+[confirmation](../bench/tune.py), ten trials, 75s including evidence.
+Offline tries 2 then 4. Fresh forks an unbuilt import.
+[Pi](../bench/pi_host.py): one allowed `choose_step`, unique ID.
+Check [events](../bench/pi_agent.mjs) and exit. See [tests](../bench/test_agent_cli.py).
+[Estimates](../bench/baseline.py) count visible v2 groups once.
+
+[Budgets](../README.md#agent-project-budgets): [check](../bench/agent_admission.py)
+capacity and idle policy before work and inference. Collect only verified
+dropped inputs in a new exclusive home. See [tests](../bench/test_admission.py).
 
 ## Engine comparison
 

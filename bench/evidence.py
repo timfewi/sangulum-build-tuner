@@ -14,6 +14,7 @@ from engine import require
 
 DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 OUTPUT_SECONDS = 1
+LEDGERS = ("operations.jsonl", "admission.jsonl")
 
 
 def directory(path):
@@ -146,9 +147,9 @@ class Evidence:
 
         return open(name, mode, opener=opener)
 
-    def operation(self, line):
+    def operation(self, line, *, name="operations.jsonl"):
+        require(name in LEDGERS, "Invalid operation ledger")
         self.check()
-        name = "operations.jsonl"
         if name not in self.files:
             self._create_file(name)
         file = self.files[name]
@@ -177,7 +178,7 @@ class Evidence:
             if folder in self.folders:
                 entry = os.stat(leaf, dir_fd=self.folders[folder], follow_symlinks=False)
                 require(os.path.samestat(info, entry), "Evidence file replaced")
-            if name == "operations.jsonl":
+            if name in LEDGERS:
                 require(info.st_size == file.tell(), "Operation ledger changed")
                 continue
             data = self.contents[name]
@@ -262,8 +263,10 @@ class Evidence:
                 self.arm(deadline)
             text = publish()
             self.check()
-            if "operations.jsonl" in self.files:
-                operations = self.files.pop("operations.jsonl")
+            for name in LEDGERS:
+                if name not in self.files:
+                    continue
+                operations = self.files.pop(name)
                 try:
                     os.fsync(operations.fileno())
                 finally:

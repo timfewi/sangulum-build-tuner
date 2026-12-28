@@ -11,8 +11,8 @@ from baseline import allocated, command, environment, executable
 from workload import ROOT, digest
 
 
-ENGINE_REVISION = "1a70ea1e9b38ec424e8eafd4ff3be8d72a286690"
-ENGINE_ARCHIVE_SHA256 = "53145de596f62c76bafb7e35bf24bcf75a96257c43aef4b93b10dfd03ce65945"
+ENGINE_REVISION = "8b62c2d04e2c8c23394c741b7170b4711cfcb4c6"
+ENGINE_ARCHIVE_SHA256 = "875cc32fe35bd30f60eb82b016ab636b4f6921ebb85c7b5e5a507228204d925e"
 ROOTS = ("BLOOD_DB", "BLOOD_CACHE_DIR", "BLOOD_PKG_CACHE", "XDG_CACHE_HOME", "TMPDIR", "SANGULUM_OUTPUT_DIR")
 RUN_FIELDS = (
     "run_id", "argv", "result", "exit_code", "started_at_ns", "finished_at_ns",
@@ -144,6 +144,8 @@ class Engine:
             evidence.subdirectory("logs")
         for folder in (self.home, directory / "tmp", directory / "home"):
             folder.mkdir(mode=0o700)
+        self.created_home = self.home.stat()
+        self.verify_invocation = None
         self.env = environment(directory, directory / "cache")
         self.env.pop("BLOOD_CACHE_DIR")
         tools = ("git", "tar", "cp", "chmod", "sha256sum", "find")
@@ -247,7 +249,8 @@ class Engine:
         self.verified_streams = None
         if operation == "exec":
             self.pending[name] = argv
-        raw = command([self.path, *options], self.directory, self.env, timeout=remaining)
+        invocation = [self.path, *options]
+        raw = command(invocation, self.directory, self.env, timeout=remaining)
         self.last_usage = {k: raw[k] for k in ("user_s", "system_s", "peak_rss_kib")}
         line = json.dumps({"sequence": self.sequence, **raw}) + "\n"
         if self.evidence is None:
@@ -255,6 +258,8 @@ class Engine:
                 out.write(line)
         else:
             self.evidence.operation(line.encode())
+        if self.verify_invocation is not None:
+            self.verify_invocation(raw, invocation)
         if raw["timed_out"] and not raw["stdout"]:
             raise TimeoutError(f"{operation} exceeded the elapsed budget")
         data = envelope(raw["stdout"], operation, raw["exit"])

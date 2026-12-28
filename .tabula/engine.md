@@ -3,7 +3,7 @@
 Update `ENGINE_REVISION` and `ENGINE_ARCHIVE_SHA256` in the
 [CLI client](../bench/engine.py) together with the [benchmark export](../README.md#export-the-pinned-engine-for-benchmarks),
 [setup links](../README.md#build-from-clean-clones)
-and [CLI reference](https://github.com/timfewi/sangulum-engine/blob/1a70ea1e9b38ec424e8eafd4ff3be8d72a286690/docs/cli-v1.md).
+and [CLI reference](https://github.com/timfewi/sangulum-engine/blob/8b62c2d04e2c8c23394c741b7170b4711cfcb4c6/docs/cli-v1.md).
 [Tuning](../bench/tune.py) records the commit as `engine_target`;
 the [M3 driver](../bench/measure_m3.py) uses `reference`. Neither proves
 the origin of a supplied binary.
@@ -30,7 +30,7 @@ committed input until GC. Older proofless inputs whose source was already
 dropped at upgrade fail with `input_unavailable`. Treat this as an engine
 error. For [handoff](../README.md#hand-off-a-failed-build)
 keep the private home, engine and failed run ID. Repair only the inspected
-workspace. No automatic GC. Review `list` and `gc --dry-run` before
+workspace. Tune and replay never collect. Review `list` and `gc --dry-run` before
 `gc --collect`. Named bases need `--expire`; see the
 [retention procedure](../README.md#preview-and-clean-expired-data).
 
@@ -41,8 +41,9 @@ The [driver](../bench/measure_tuner.py) checks the CLI digest per call,
 and final inputs. Reject shared work. The [client](../bench/engine.py)
 checks roots, history, argv, timing, errors and both log hashes as in tune.
 
-Only [budgeted waves](../README.md#budgeted-release-waves) use the pinned
-CLI's `limits`. Older CLIs without it fail preflight.
+[Budgeted waves](../README.md#budgeted-release-waves) and the budgeted agent
+share [sizing, limits and GC checks](../bench/admission.py).
+Older CLIs without `limits` fail preflight.
 `admission_plan` sizes waves separately from command charges. Only an
 eight-edit auto batch favors one prepared slot over two fresh slots.
 Start disabled and idle. Set the selected policy and read it back.
@@ -79,7 +80,7 @@ See [guards](../bench/test_tuner.py).
 ## Optional M3 measurement
 
 The [driver](../bench/measure_m3.py) uses the
-[published recipe](https://github.com/timfewi/sangulum-engine/blob/1a70ea1e9b38ec424e8eafd4ff3be8d72a286690/docs/cli-v1.md#optional-shared-builds)
+[published recipe](https://github.com/timfewi/sangulum-engine/blob/8b62c2d04e2c8c23394c741b7170b4711cfcb4c6/docs/cli-v1.md#optional-shared-builds)
 on committed [tiny](../fixtures/tiny/src/main.blood). Check the supplied
 engine digest throughout. Compare two observed executions with either a
 concurrent build and join or a cold build and hit. The parallel baseline
@@ -101,7 +102,7 @@ The [driver](../bench/measure_tiny.py) checks the explicit executable hash
 before every call. Require the clean Git root, commit, archive and fixed
 fixture. Use a new private home and [trusted bundle](../README.md#optional-tinycc-backend-traces).
 Reject linked inputs; recheck after cleanup. Directory stages only a
-verified copy of pinned `tcc` on `PATH`. [Firecracker](https://github.com/timfewi/sangulum-engine/blob/1a70ea1e9b38ec424e8eafd4ff3be8d72a286690/docs/firecracker.md)
+verified copy of pinned `tcc` on `PATH`. [Firecracker](https://github.com/timfewi/sangulum-engine/blob/8b62c2d04e2c8c23394c741b7170b4711cfcb4c6/docs/firecracker.md)
 hashes six files. Both require the host compiler. New Firecracker boots
 skip the keyboard controller probe; restores keep the original arguments.
 

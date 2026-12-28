@@ -56,7 +56,7 @@ def group_controls(directory: int) -> dict[str, str]:
     return limits
 
 
-def cgroup_limits() -> list[dict[str, str]]:
+def cgroup_limits(*, strict=False) -> list[dict[str, str]]:
     """Read each visible v2 group once, starting at the mount root."""
     root = Path("/sys/fs/cgroup")
     groups = {}
@@ -72,6 +72,8 @@ def cgroup_limits() -> list[dict[str, str]]:
                 try:
                     parent = os.open(part, os.O_DIRECTORY | os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
                 except FileNotFoundError:
+                    if strict:
+                        raise
                     break
                 stack.callback(os.close, parent)
                 info = os.fstat(parent)
@@ -81,13 +83,19 @@ def cgroup_limits() -> list[dict[str, str]]:
     return list(groups.values())
 
 
+def resources(*, strict=False) -> dict:
+    return {
+        "affinity": sorted(os.sched_getaffinity(0)), "cgroup_limits": cgroup_limits(strict=strict),
+        "memory_bytes": os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"),
+    }
+
+
 def host(directory: Path) -> dict:
     cpu = Path("/proc/cpuinfo").read_text().splitlines()
     return {
         "kernel": platform.release(), "arch": platform.machine(),
         "cpu": next((s.split(":", 1)[1].strip() for s in cpu if s.startswith("model name")), None),
-        "affinity": sorted(os.sched_getaffinity(0)), "cgroup_limits": cgroup_limits(),
-        "memory_bytes": os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"),
+        **resources(),
         "filesystem": output("stat", "-f", "-c", "%T", str(directory)),
         "block_bytes": directory.stat().st_blksize,
         "blood": json.loads(output("blood", "--frozen", "--json", "--version")),

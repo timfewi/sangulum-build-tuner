@@ -12,12 +12,14 @@ from pathlib import Path
 import signal
 import sys
 
+from admission import MIB, add_budgets, budgets
 from advisor import MAX_CALLS, MAX_TOKENS, MODEL, price_cap
+from agent_admission import AgentAdmission, plan
 from baseline import engine_path
 from engine import ENGINE_REVISION, integer, require
 from evidence import Evidence, output_parent
 from pi_host import NativeAdvisor, ReplyError, compact, runtime
-from self_build import MIB, admit
+from self_build import admit
 from tune import MAX_TRIALS, confirm, rank_candidate
 from workload import ROOT
 
@@ -28,6 +30,7 @@ JOBS = {None: None, "try_2": 2, "try_4": 4, "try_fresh": None}
 MODEL_HELP = ("Check the OpenRouter connection on the Sprite, the exact model ID, "
               "native tool support and both pricing limits.")
 GUIDANCE = {
+    "admission": "Check the three budgets, visible resources and private Engine v1 limits and GC receipts.",
     "connector": MODEL_HELP,
     "model": MODEL_HELP,
     "runtime": "Check Node, --pi-modules and the pinned Pi installation.",
@@ -76,6 +79,8 @@ class Search:
         self.rows.append(row)
         event.update(verified=True, build_ms=row[1], test_ms=row[2], cli_cpu_ms=row[3],
                      rss_mib=row[4], disk_mib=row[5])
+        if "admission" in report:
+            self.experiment.engine.admission.retire(sample)
         return sample
 
     def search(self, bridge):
@@ -92,9 +97,14 @@ class Search:
                     and left[2] + spent <= previous and report["model_calls"] == (turn if bridge else 0),
                     "Invalid decision state")
             previous, count = left[2], len(self.rows)
+            machine = report["admission"]["feedback"] if "admission" in report else report["machine"]
             value = dict(objective="incremental", allowed=allowed, samples=self.rows.copy(),
-                         left=left, machine=report["machine"], hint=None)
+                         left=left, machine=machine, hint=None)
+            if not bridge and "admission" in report:
+                self.experiment.engine.admission.decision()
             action = bridge.choose(value) if bridge else allowed[0]
+            if bridge and "admission" in report:
+                self.experiment.engine.admission.check("after-decision", 4)
             require(action in allowed and remaining_ms(self.deadline)
                     and report["model_calls"] == (turn + 1 if bridge else 0), "Invalid decision")
             report["timeline"].append(dict(action=action, trials_left=left[1], ms_left=remaining_ms(self.deadline),
@@ -112,18 +122,35 @@ class Search:
 
 
 def compare(args, evidence, report, deadline):
+    evidence.check()
+    if "admission" not in report:
+        return evaluate(args, evidence, report, deadline)
+    admission = AgentAdmission(evidence, report)
+    admission.preflight()
+    report["stage"] = "checkout"
+    experiment = admit(evidence, args.engine, deadline, report)
+    report["stage"] = "admission"
+    with admission.session(experiment.engine):
+        return evaluate(args, evidence, report, deadline, experiment=experiment)
+
+
+def evaluate(args, evidence, report, deadline, *, experiment=None):
+    admission = experiment.engine.admission if experiment is not None else None
     with contextlib.ExitStack() as stack:
         bridge = None
         if args.sprite_model:
             report["stage"] = "model"
             advisor = NativeAdvisor(args.sprite_model, report, deadline, **args.caps)
+            if admission:
+                advisor.before_request = admission.decision
             report["stage"] = "runtime"
             bridge = stack.enter_context(runtime(evidence.path, args.pi_modules, advisor))
             report["stage"] = "connector"
             advisor.connect(("tools", "tool_choice", "max_tokens"))
-        report["stage"] = "checkout"
-        evidence.check()
-        experiment = admit(evidence, args.engine, deadline, report)
+        if experiment is None:
+            report["stage"] = "checkout"
+            evidence.check()
+            experiment = admit(evidence, args.engine, deadline, report)
         report["stage"] = "preparation"
         experiment.prepare()
         search = Search(experiment, deadline)
@@ -132,6 +159,8 @@ def compare(args, evidence, report, deadline):
     confirmed = finalist is not None and confirm(search.trial, finalist)
     report["stage"] = "verification"
     experiment.finish()
+    if admission:
+        admission.finish(experiment)
     require(remaining_ms(deadline), "Comparison timed out")
     return dict(status="confirmed" if confirmed else "inconclusive", finalist=finalist,
                 recommendation=finalist if confirmed else None)
@@ -142,7 +171,7 @@ def result(report, start, deadline):
     trials = [event for event in report["timeline"] if "phase" in event]
     verified = sum(event["verified"] for event in trials)
     decisions = len(report["timeline"]) - len(trials)
-    return {key: report[key] for key in (
+    data = {key: report[key] for key in (
         "status", "stage", "mode", "objective", "machine", "timeline", "model_usage", "model_calls",
         "seconds", "recommendation", "finalist",
     )} | dict(elapsed_ms=int((time.monotonic() - start) * 1000), ms_left=remaining_ms(deadline),
@@ -150,6 +179,31 @@ def result(report, start, deadline):
              failed_calls=report["model_calls"] - decisions if report["mode"] == "sprite" else 0,
              calls_left=(MAX_CALLS if report["mode"] == "sprite" else 0) - report["model_calls"],
              max_tokens=MAX_TOKENS, cost_usd=None if None in costs else sum(costs))
+    if "admission" in report:
+        data["admission"] = report["admission"]
+    return data
+
+
+def display_admission(admission):
+    print("Requested: {cpu} CPU units, {memory_mib} MiB RAM, {disk_mib} MiB project disk".format(
+        **admission["requested"]))
+    if admission["visible"]:
+        print("Latest visible: {cpu} CPU slots, {memory_mib} MiB RAM, {disk_mib} MiB free disk".format(
+            **admission["visible"]))
+    print("Proposed per-command reservation: {job_cpu} CPU unit, {job_memory_mib} MiB RAM, "
+          "{job_disk_mib} MiB writes (estimates, not hard limits)".format(**admission["policy"]))
+    if admission["reservations"] is not None:
+        print("Latest Engine reservations: {active_slots} slots, {reserved_cpu} CPU units, "
+              "{reserved_memory_mib} MiB RAM, {reserved_disk_mib} MiB disk".format(**admission["reservations"]))
+    else:
+        print("Latest Engine reservations: unknown")
+    print("Admission: {decision} at {last_check}, policy {policy_state}".format(**admission))
+    if admission["blocked_by"]:
+        print("Blocked by: " + ", ".join(admission["blocked_by"]))
+    usage = {k: "unknown" if v is None else v for k, v in admission["usage"].items()}
+    print("Prepare/fork/exec CLI: {cli_cpu_ms} ms CPU, {peak_rss_kib} KiB peak RSS".format(**usage))
+    print("Engine disk: {observed_bytes} bytes last, {max_observed_bytes} bytes max sampled; "
+          "{collected_inputs} inputs collected".format(**usage))
 
 
 def display(data):
@@ -157,6 +211,8 @@ def display(data):
     if data["machine"]:
         cpu, ram, disk = data["machine"]
         print(f"Estimates: {cpu} CPU slots, {ram} MiB RAM, {disk} MiB free disk")
+    if "admission" in data:
+        display_admission(data["admission"])
     trial = 0
     checks = []
     for event in data["timeline"]:
@@ -187,7 +243,8 @@ def display(data):
         verdict = "use a fresh, unbuilt cache with default workers"
     elif recommendation:
         verdict = f"use the prepared cache with BLOOD_JOBS={JOBS[recommendation]} for the build only"
-    print(f"{data['status']}: {verdict}. No settings changed.")
+    settings = "No build settings changed." if "admission" in data else "No settings changed."
+    print(f"{data['status']}: {verdict}. {settings}")
 
 
 def terminal(data, as_json):
@@ -206,6 +263,8 @@ def execute(args, start):
                   seconds=args.seconds, mode="sprite" if args.sprite_model else "offline",
                   engine_target=ENGINE_REVISION, timeline=[], samples=[], model_calls=0,
                   model_usage=[], discovery_ns=0, model_ns=0, recommendation=None, finalist=None)
+    if args.budget:
+        report["admission"] = plan(args.budget)
     with Evidence() as evidence:
         signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline - time.monotonic()))
         try:
@@ -269,9 +328,11 @@ def parse_args():
     parser.add_argument("--seconds", type=int, default=SECONDS, help="total budget in seconds (1–75)")
     parser.add_argument("--output", type=Path, default=Path.home() / "scratch", help="existing evidence parent")
     parser.add_argument("--json", action="store_true", help="write one redacted result to stdout")
+    add_budgets(parser)
     for kind in ("prompt", "completion"):
         parser.add_argument(f"--max-{kind}-usd-per-token", type=price_cap, metavar="USD", help="default zero")
     args = parser.parse_args()
+    args.budget = budgets(parser, args, sys.argv[1:])
     args.output = output_parent(args.output, ROOT, parser)
     if not args.engine or not 1 <= args.seconds <= SECONDS:
         parser.error("Provide an engine executable and a budget of 1–75 seconds")
