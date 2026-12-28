@@ -9,7 +9,7 @@ from baseline import allocated, command, environment, executable
 from workload import ROOT, digest
 
 
-ENGINE_REVISION = "8902c49533b8faa894a311d3dc7e90c2dd3a06f5"
+ENGINE_REVISION = "5b0e771d31a53952ea3382fe671799e7ce18bee9"
 ROOTS = ("BLOOD_DB", "BLOOD_CACHE_DIR", "BLOOD_PKG_CACHE", "XDG_CACHE_HOME", "TMPDIR", "SANGUIS_OUTPUT_DIR")
 RUN_FIELDS = (
     "run_id", "argv", "result", "exit_code", "started_at_ns", "finished_at_ns",

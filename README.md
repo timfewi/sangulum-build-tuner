@@ -4,7 +4,7 @@ A personal agent that tunes its own Blood build on one Linux machine. It
 tries worker counts on fresh directory forks and recommends a change only
 when three new comparisons agree. It never writes settings to your project.
 
-Supported engine (M3): [8902c49533b8faa894a311d3dc7e90c2dd3a06f5](https://github.com/timfewi/sanguis-engine/tree/8902c49533b8faa894a311d3dc7e90c2dd3a06f5).
+Supported engine (M4): [5b0e771d31a53952ea3382fe671799e7ce18bee9](https://github.com/timfewi/sanguis-engine/tree/5b0e771d31a53952ea3382fe671799e7ce18bee9).
 After [setup](#build-from-clean-clones), run:
 
 ```sh
@@ -82,7 +82,7 @@ devenv shell -- just start tune --engine "$PWD/../sanguis-engine/build/sanguis"
 
 `sanguis tune` takes an absolute engine executable via `--engine` or
 `SANGUIS_ENGINE`. Both projects normally build `sanguis`. The tuner runs the local
-[engine CLI v1](https://github.com/timfewi/sanguis-engine/blob/8902c49533b8faa894a311d3dc7e90c2dd3a06f5/docs/cli-v1.md)
+[engine CLI v1](https://github.com/timfewi/sanguis-engine/blob/5b0e771d31a53952ea3382fe671799e7ce18bee9/docs/cli-v1.md)
 on trusted inputs. It prepares the unedited tuner once, then compares default
 Blood workers against 2 and 4 on fresh writable forks. Each fork receives
 the same one-file edit, release build, full release tests and output check.
@@ -226,7 +226,7 @@ starts a new experiment from the console.
 
 ## Replay and retention
 
-The supported engine includes the [replay contract](https://github.com/timfewi/sanguis-engine/blob/8902c49533b8faa894a311d3dc7e90c2dd3a06f5/docs/cli-v1.md#checkpoints-and-replay-additive-v1-operations)
+The supported engine includes the [replay contract](https://github.com/timfewi/sanguis-engine/blob/5b0e771d31a53952ea3382fe671799e7ce18bee9/docs/cli-v1.md#checkpoints-and-replay-additive-v1-operations)
 introduced in M2. Check it in a **new** private home with the engine from setup:
 
 ```sh
@@ -320,7 +320,7 @@ outside `engine/` survive engine collection.
 ## Optional M3 shared builds
 
 The separate [benchmark](bench/measure_m3.py) uses the
-[M3 recipe contract](https://github.com/timfewi/sanguis-engine/blob/8902c49533b8faa894a311d3dc7e90c2dd3a06f5/docs/cli-v1.md#optional-shared-builds).
+[M3 recipe contract](https://github.com/timfewi/sanguis-engine/blob/5b0e771d31a53952ea3382fe671799e7ce18bee9/docs/cli-v1.md#optional-shared-builds).
 It shares the builder's engine pin. Ordinary tuning stays offline by default
 and never enables build sharing. Start in the tuner root with the `../engine`
 clone from setup.
@@ -331,8 +331,8 @@ Blood and Clang. In Bash on Linux with a systemd user session:
 set -euo pipefail
 tuner_root=$PWD
 results=$(mktemp -d "$HOME/scratch/work.XXXXXXXX")
-m3=$(python3 -B bench/build_linux.py --engine-revision)
-git --no-replace-objects -C ../engine archive --prefix=source/ "$m3" | tar -xf - -C "$results"
+pin=$(python3 -B bench/build_linux.py --engine-revision)
+git --no-replace-objects -C ../engine archive --prefix=source/ "$pin" | tar -xf - -C "$results"
 cd "$results/source"
 devenv shell -- just build
 install -m 500 build/sanguis "$results/engine"
@@ -362,8 +362,9 @@ Each case uses the tuner's committed `HEAD` with
 
 Every base gets its own writable fork. The driver checks source and
 executable bytes, runs the fork's program for exactly `42` plus newline,
-then executes the named uncached native release test separately. Cleanup
-drops the forks, previews collection and removes expired bases and replay
+then executes the named uncached native release test separately. A hit or
+join is never a test result. Cleanup drops the forks, previews collection
+and removes expired bases and replay
 inputs **only in the new benchmark homes**. Cached payloads can remain.
 
 Keep the printed directory private. `inputs.json` records the revision and
@@ -380,6 +381,94 @@ local sample, possibly negative.
 `--seconds` sets a case-wide budget (1–80, default 80). A timeout, missing
 join, failed check or incomplete cleanup exits nonzero with `incomplete`
 and no net figure. Partial evidence and interrupted state may remain.
+
+## Optional TinyCC backend traces
+
+The [local driver](bench/measure_tiny.py) runs the same small static x86-64
+build on `directory` or `firecracker` using the M4 engine from
+[setup](#build-from-clean-clones). Ordinary `tune` still uses directory
+forks and defaults to offline. It needs neither a VM bundle nor KVM.
+
+Use trusted local inputs on Linux x86-64. From the tuner root in Bash,
+export the pinned engine sources and make one clean input clone:
+
+```sh
+set -euo pipefail
+results=$(mktemp -d "$HOME/scratch/work.XXXXXXXX")
+pin=$(python3 -B bench/build_linux.py --engine-revision)
+git --no-replace-objects -C ../engine archive --prefix=source/ "$pin" | tar -xf - -C "$results"
+git clone --local --no-hardlinks --no-tags --single-branch . "$results/input"
+rev=$(git -C "$results/input" rev-parse HEAD)
+```
+
+Follow the [M4 image setup](https://github.com/timfewi/sanguis-engine/blob/5b0e771d31a53952ea3382fe671799e7ce18bee9/docs/firecracker.md#local-setup)
+in `$results/source` to pack the private bundle including `tcc`. Keep the
+host tool closures available for VM runs. Back in the tuner root, set
+`SANGUIS_VM_DIR` to the bundle and `TESTED_SHA256` to the **engine** digest
+recorded when you built and checked `SANGUIS_ENGINE`. Keep that digest fixed.
+Use canonical absolute paths. Run one case at a time, then repeat with
+`--backend firecracker` on a host with read/write KVM access.
+
+```sh
+systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s -- \
+  python3 -B bench/measure_tiny.py \
+    --engine "${SANGUIS_ENGINE:?}" --engine-sha256 "${TESTED_SHA256:?}" \
+    --vm-dir "${SANGUIS_VM_DIR:?}" --fixture "$results/source/fixtures/tiny/build.sh" \
+    --source "$results/input" --rev "$rev" --output "$results" \
+    --backend directory --case prepared --builds 2 --concurrency 2 --seconds 80
+```
+
+- `fresh` builds each target during a new `prepare`. `prepared` builds a
+  common parent first, forks all siblings, then rebuilds on each with `exec`.
+  Each target has a different expected exit value. Separate probes rerun
+  the binaries after all writes; a late fork must still run the original.
+- `--builds` accepts 1, 2, 4 or 8. `--concurrency` limits each wave to 1–8
+  clients (default 2, capped at the count). `--seconds` covers the whole
+  case, including cleanup (1–80, default 80).
+- Exit 0 means `complete`. Only a successful `capabilities` reply with
+  `available: false` yields `skipped` (77). Check the reason in `result.json`:
+  missing KVM access and bundle problems can both make a backend unavailable.
+  A failed request, malformed reply, boot error, timeout or failed check is
+  `incomplete` (1). There is no retry or fallback to host commands.
+
+Keep the printed directory private. `inputs.json` identifies the engine,
+compiler, bundle, fixture and Git archive. In `result.json`, `first_correct_ns`
+includes preflight and any parent preparation up to the first verified target
+log. `batch_ns` excludes those initial costs but includes the prepared forks.
+Use `elapsed_ns` for the whole run through probes, drops, collection and
+input rechecks. `built_bytes`, `checked_bytes` and `retained_bytes` sample
+engine storage after building, verification and cleanup respectively. They
+do not measure peak disk use. Compare complete cases only, with identical
+inputs, case, count and concurrency. See the [measurement limits](.tabula/engine.md#tinycc-backend-traces).
+
+### Inspect an interrupted trace
+
+After the client exits and releases its locks, set `run` to the printed
+trace directory. Use the same host, bundle and checked engine. In Bash
+with `jq`, inspect just the inventory and run status:
+
+```sh
+(
+  set -euo pipefail
+  export SANGUIS_HOME="${run:?set the trace directory}/state"
+  export SANGUIS_VM_DIR="${SANGUIS_VM_DIR:?}"
+  test -d "$SANGUIS_HOME"
+  printf '%s  %s\n' "${TESTED_SHA256:?}" "${SANGUIS_ENGINE:?}" | sha256sum -c -
+  "$SANGUIS_ENGINE" list --json | jq -e '.objects | map({name,backend,kind,run_ids})'
+  "$SANGUIS_ENGINE" gc --dry-run --json | jq -e '{dry_run,candidates}'
+  if test -n "${TRACE_OBJECT:-}"; then
+    "$SANGUIS_ENGINE" inspect "$TRACE_OBJECT" --json |
+      jq -e '{name,backend,state,run_ids,sequence:.vm.sequence,last:(.run | {run_id,result,exit_code})}'
+  fi
+)
+```
+
+Leave `TRACE_OBJECT` unset for the first pass, then set it to a listed name and
+repeat. Check its backend, `run_ids`, latest `run` and, for guests, `vm.sequence`.
+An interrupted preparation may publish nothing; a lost reply does not prove
+rollback. Preserve the logs before retiring branches or bases. Follow
+[M4 recovery](https://github.com/timfewi/sanguis-engine/blob/5b0e771d31a53952ea3382fe671799e7ce18bee9/docs/firecracker.md#recovery)
+and use a new trace for any later measurement.
 
 ## Local baseline
 
