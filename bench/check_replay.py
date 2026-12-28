@@ -114,9 +114,12 @@ def check_replay(experiment):
     }
 
 
+def verdict(report):
+    return f"Passed: reproduced {report['failed_run']} after drop, repaired and replayed the build and probe"
+
+
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("Replay check interrupted"))
-    report = run_experiment("just check-replay", __doc__, check_replay, ("bench/check_replay.py",))
+    report = run_experiment("just check-replay", __doc__, check_replay, ("bench/check_replay.py",), verdict=verdict)
     if report is None:
         sys.exit(1)
-    print(f"Passed: reproduced {report['failed_run']} after drop, repaired and replayed the build and probe")

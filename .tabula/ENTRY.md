@@ -26,25 +26,21 @@ Only [TinyCC traces](engine.md#tinycc-backend-traces) offer VM backends.
 
 ## Self-build agent
 
-Both explicit [agent](../bench/agent.py) modes share
-[clean HEAD admission and CLI metrics](../bench/self_build.py), the
-[experiment and confirmation rule](../bench/tune.py), ten trials and
-75 seconds including evidence. [Host estimates](../bench/baseline.py) use
-each visible v2 cgroup once, mount root to leaf. Fresh forks an unbuilt
-import. Offline tries 2 then 4. The [Pi host](../bench/pi_host.py) requires
-one `choose_step` call with one current `action` and a unique ID. Rebuild
-history from that enum and ID. Check each [Pi tool projection](../bench/pi_agent.mjs)
-and exit. Verification differs from pair outcome. Failure codes stay private. See
+Both [agent](../bench/agent.py) modes share [HEAD and CLI checks](../bench/self_build.py),
+[confirmation](../bench/tune.py), ten trials and 75 seconds including evidence.
+[Estimates](../bench/baseline.py) count visible v2 cgroups once. Fresh forks
+an unbuilt import. Offline tries 2 then 4. The [Pi host](../bench/pi_host.py)
+requires one `choose_step` with one allowed action and a unique ID. Rebuild
+history from those fields. Check [tool projections](../bench/pi_agent.mjs)
+and exit. Failure codes stay private. See
 [setup](../README.md#run-the-agent) and [mock tests](../bench/test_agent_cli.py).
 
 ## Engine comparison
 
-The [v1 client](../bench/engine.py) uses the configured absolute executable
-and a private engine home. It validates version, operation, status, lineage,
-roots, ordered run IDs, argv and log paths. Raw JSON replies and per-command
-metrics go to `operations.jsonl`; logs are copied by sequence before drop.
-Unresolved or malformed responses abort the comparison. The engine is for
-trusted workloads; host tools and undeclared locations may be shared.
+The [v1 client](../bench/engine.py) checks status, lineage, roots, history,
+argv and log paths. Bound successful commands by operation and CLI times;
+reject execution errors and verify both copied log hashes. Keep replies
+and usage in `operations.jsonl`. Use trusted workloads only.
 
 The engine imports a committed revision. [Setup](../bench/prepare.py) copies
 the allowlisted working snapshot into a new `tuner-input` directory there,
@@ -75,10 +71,14 @@ reported command times drive the comparison. `fork_allocated_bytes` and
 `allocated_bytes` count blocks in just the current workspace and six private
 roots before and after the edit cycle. `growth_bytes` is the difference.
 Separate engine snapshots and logs are excluded; reflinks can share blocks.
-After saving the final report, including on incomplete runs, both commands
-print the retained directory and its allocated bytes. One untimed scan
-counts the whole tree including snapshots, deduplicating hard-linked inodes
-but not shared extents. Later replays change that total.
+Tune and replay print retained bytes including snapshots. Count hard links
+once; shared extents may repeat. [Evidence](../bench/evidence.py) pins
+reports, logs and the ledger for agent, tune and replay. Check reports
+before and after one verdict attempt. On failure or timeout, withdraw via
+open files even after moves. Use the agent deadline. Tune and replay allow
+one second each for retention output and verdict delivery after the scan.
+Only standalone tuner, M3 and TinyCC measurements use
+the [path-based JSON helper](../bench/metrics.py).
 
 ## Optional guidance and report
 
@@ -86,7 +86,7 @@ Only `--sprite-model` enables the [advisor](../bench/advisor.py).
 [Discovery](../README.md#run-on-one-sprite), exact catalog match, price
 checks (both caps default zero) and at most three 64-token attempts share
 the deadline. No retries, redirects or fallback. Capture usage before
-validating decisions. `agent` requires native tools and measured feedback;
+checking exact reply model and action. `agent` requires native tools;
 the [tune scheduler](../bench/tune.py) accepts only JSON actions after the
 first default and each pair. Only local code chooses commands and winners.
 

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -15,6 +16,7 @@ from unittest.mock import Mock, patch
 import agent
 import baseline
 from engine import ROOTS
+from evidence import Evidence
 from pi_host import Bridge, compact, native_call
 from prepare import PACKAGE_DIR, PROGRAM, commands
 from self_build import SelfBuild, check_checkout, estimates
@@ -75,7 +77,7 @@ class ScriptedEngine:
                 binary.write_text("original")
                 binary.chmod(0o700)
                 (folder / ROOTS[0] / "warm").touch()
-                obj["run"] = dict(run_id=PRIVATE)
+                obj["run"] = dict(run_id=PRIVATE, duration_ns=3)
                 outputs = ['{"ok":true}', json.dumps(suite()), WORKLOAD.original]
                 self.output = "\n".join(compact(dict(phase=k, argv=a, env=roots, exit=0, timed_out=False,
                                                      elapsed_ns=1, stdout=out, stderr=""))
@@ -136,14 +138,15 @@ class AgentTests(unittest.TestCase):
         with patch.object(bridge, "start"), patch.object(bridge, "exchange") as self.exchange:
             yield bridge
 
-    def experiment(self, directory, path, deadline, report):
+    def experiment(self, evidence, path, deadline, report):
+        directory = evidence.path
         report["machine"] = [4, 1024, 4096]
         files = WORKLOAD.snapshot(directory / "input")
         edited = directory / "edited"
         WORKLOAD.snapshot(edited)
         WORKLOAD.edit(edited)
         self.engine = ScriptedEngine(directory, deadline, self.fault, self.search_ms)
-        return SelfBuild(self.engine, dict(files_sha256=files, edited_sha256=digest(edited / MAIN)), report)
+        return SelfBuild(self.engine, dict(files_sha256=files, edited_sha256=digest(edited / MAIN)), report, evidence)
 
     def response(self):
         method, path, *args = self.client.request.call_args.args
@@ -163,7 +166,7 @@ class AgentTests(unittest.TestCase):
             response.read.return_value = data if isinstance(data, bytes) else compact(data).encode()
         return response
 
-    def invoke(self, *script, offline=False, real=False, seconds=75, human=False, cap=None):
+    def dispatch(self, *script, offline=False, real=False, seconds=75, human=False, cap=None, output=None):
         self.script = list(script)
         self.admit.reset_mock()
         self.posts.clear()
@@ -175,7 +178,7 @@ class AgentTests(unittest.TestCase):
         args.extend(["--offline"] if offline else ["--sprite-model", MODEL, "--pi-modules", MODULES or "/missing"])
         if cap is not None:
             args.extend(["--max-prompt-usd-per-token", cap, "--max-completion-usd-per-token", cap])
-        out, err = io.StringIO(), io.StringIO()
+        out, err = output if output is not None else io.StringIO(), io.StringIO()
         runtime = contextlib.nullcontext() if real else patch("agent.runtime", side_effect=self.scripted_runtime)
         def clock():
             return time.monotonic() + (self.engine.elapsed_ms / 1000 if self.engine else 0)
@@ -184,13 +187,17 @@ class AgentTests(unittest.TestCase):
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             status = agent.execute(agent.parse_args(), time.monotonic())
         self.stdout, self.stderr = out.getvalue(), err.getvalue()
-        self.run_dir, = set(self.directory.iterdir()) - existing
+        return status, set(self.directory.iterdir()) - existing
+
+    def invoke(self, *script, **options):
+        status, created = self.dispatch(*script, **options)
+        self.run_dir, = created
         self.ledger = json.loads((self.run_dir / "experiment.json").read_text())
-        data = json.loads((self.run_dir / "result.json").read_text() if human else self.stdout)
+        data = json.loads((self.run_dir / "result.json").read_text() if options.get("human") else self.stdout)
         self.assertEqual(status, int(data["status"] == "incomplete"))
         for text in (PRIVATE, str(self.directory), MODEL, "call_", "/gateway", WORKLOAD.before):
-            self.assertNotIn(text, out.getvalue())
-        self.assertNotIn(PRIVATE, err.getvalue())
+            self.assertNotIn(text, self.stdout)
+        self.assertNotIn(PRIVATE, self.stderr)
         if self.fault != "evidence":
             self.assertEqual(data, json.loads((self.run_dir / "result.json").read_text()))
         return data
@@ -387,15 +394,15 @@ class AgentTests(unittest.TestCase):
         self.assertLess(data["elapsed_ms"], 1000)
 
     def test_failed_evidence_write_withdraws_recommendation(self):
-        save = agent.save
+        save = Evidence.save
         self.fault = "evidence"
 
-        def fail_result(path, data):
-            if path.name == "result.json":
+        def fail_result(evidence, name, data):
+            if name == "result.json":
                 raise OSError(PRIVATE)
-            save(path, data)
+            save(evidence, name, data)
 
-        with patch("agent.save", side_effect=fail_result):
+        with patch.object(Evidence, "save", fail_result):
             data = self.invoke(offline=True)
         self.assertFalse((self.run_dir / "result.json").exists())
         for result in (self.ledger, data):
@@ -403,15 +410,15 @@ class AgentTests(unittest.TestCase):
             self.assertIsNone(result["recommendation"])
 
     def test_late_finalization_replaces_both_verdicts(self):
-        save = agent.save
+        save = Evidence.save
 
-        def late(path, data):
-            save(path, data)
-            if path.name == target and data["status"] == "confirmed":
+        def late(evidence, name, data):
+            save(evidence, name, data)
+            if name == target and data["status"] == "confirmed":
                 raise TimeoutError(PRIVATE)
 
         for target in ("experiment.json", "result.json"):
-            with self.subTest(target=target), patch("agent.save", side_effect=late):
+            with self.subTest(target=target), patch.object(Evidence, "save", late):
                 data = self.invoke(offline=True)
                 self.assertEqual(self.ledger["failure"], "evidence_failed")
                 for result in (data, self.ledger):
@@ -419,6 +426,207 @@ class AgentTests(unittest.TestCase):
                     self.assertIsNone(result["recommendation"])
                     self.assertIsNone(result["finalist"])
                     self.assertEqual(len(result["timeline"]), 13)
+
+    def test_move_after_confirmation_withdraws_only_the_pinned_original(self):
+        save = Evidence.save
+        names = ("experiment.json", "result.json", "experiment.pending", "result.pending")
+
+        def move(evidence, name, data):
+            save(evidence, name, data)
+            if name == "result.json" and data["status"] == "confirmed":
+                self.replacement = evidence.path
+                self.original = evidence.path.rename(evidence.path.with_name(evidence.path.name + ".moved"))
+                self.replacement.mkdir(mode=0o700)
+                for leaf in names:
+                    (self.replacement / leaf).write_text(PRIVATE)
+
+        for offline in (True, False):
+            with self.subTest(offline=offline), patch.object(Evidence, "save", move):
+                status, paths = self.dispatch("try_fresh", "confirm", offline=offline)
+                self.assertEqual(paths, {self.replacement, self.original})
+                self.assertEqual((status, json.loads(self.stdout)["status"]), (1, "incomplete"))
+                for name in names:
+                    self.assertEqual((self.replacement / name).read_text(), PRIVATE)
+                for name in names[:2]:
+                    result = json.loads((self.original / name).read_text())
+                    self.assertEqual(result["status"], "incomplete")
+                    self.assertIsNone(result["recommendation"])
+
+    def test_foreign_result_and_pending_links_are_preserved(self):
+        save = Evidence.save
+        target = self.directory / "owner"
+        target.write_text(PRIVATE)
+
+        def inject(evidence, name, data):
+            save(evidence, name, data)
+            if name == "experiment.json" and data["status"] == "confirmed":
+                (evidence.path / "result.json").symlink_to(target)
+                (evidence.path / "experiment.pending").symlink_to(target)
+                (evidence.path / "result.pending").write_text(PRIVATE)
+
+        with patch.object(Evidence, "save", inject):
+            status, (run,) = self.dispatch(offline=True)
+        self.assertEqual((status, json.loads(self.stdout)["status"]), (1, "incomplete"))
+        self.assertEqual(json.loads((run / "experiment.json").read_text())["status"], "incomplete")
+        for name in ("result.json", "experiment.pending"):
+            self.assertEqual((run / name).readlink(), target)
+        self.assertEqual((run / "result.pending").read_text(), PRIVATE)
+        self.assertEqual(target.read_text(), PRIVATE)
+
+    def test_partial_result_and_interrupt_during_recovery_never_restore_success(self):
+        write = os.pwrite
+        faults = []
+
+        def partial(fd, data, offset):
+            if os.readlink(f"/proc/self/fd/{fd}").endswith("/result.json"):
+                status = json.loads(data)["status"]
+                faults.append(status)
+                if status == "confirmed":
+                    return write(fd, data[:17], offset)
+                signal.raise_signal(signal.SIGTERM)
+            return write(fd, data, offset)
+
+        with patch("os.pwrite", partial):
+            data = self.invoke(offline=True)
+        self.assertEqual(faults, ["confirmed", "incomplete"])
+        self.assertEqual((self.ledger["status"], data["status"]), ("incomplete", "incomplete"))
+        self.assertIsNone(data["recommendation"])
+        self.assertEqual(len(self.stdout.splitlines()), 1)
+
+    def test_changed_in_place_result_is_preserved_and_success_withdrawn(self):
+        save = Evidence.save
+
+        def edit(evidence, name, data):
+            save(evidence, name, data)
+            if name == "result.json" and data["status"] == "confirmed":
+                (evidence.path / name).write_text(PRIVATE)
+
+        with patch.object(Evidence, "save", edit):
+            status, (run,) = self.dispatch(offline=True)
+        self.assertEqual((status, json.loads(self.stdout)["status"]), (1, "incomplete"))
+        self.assertEqual((run / "result.json").read_text(), PRIVATE)
+        self.assertEqual(json.loads((run / "experiment.json").read_text())["status"], "incomplete")
+
+    def test_late_directory_close_and_signal_precede_the_only_json(self):
+        close = os.close
+        save = Evidence.save
+
+        def watch(evidence, name, data):
+            save(evidence, name, data)
+            if name == "result.json" and data["status"] == "confirmed":
+                self.closing = evidence.folders[""]
+
+        def late(fd):
+            close(fd)
+            if fd == self.closing:
+                self.closing = None
+                if fault == "close":
+                    raise OSError(PRIVATE)
+                signal.raise_signal(signal.SIGTERM)
+
+        for fault in ("close", "signal"):
+            self.closing = None
+            with self.subTest(fault=fault), patch.object(Evidence, "save", watch), patch("os.close", late):
+                data = self.invoke(offline=True)
+                self.assertEqual((data["status"], self.ledger["status"]), ("incomplete", "incomplete"))
+                self.assertIsNone(self.closing)
+                self.assertEqual(len(self.stdout.splitlines()), 1)
+
+    def test_writer_close_error_after_move_withdraws_original_verdict(self):
+        close = os.close
+        moved = []
+
+        def late(fd):
+            path = Path(os.readlink(f"/proc/self/fd/{fd}"))
+            close(fd)
+            if not moved and path.name == "result.json":
+                moved.append(path.rename(path.with_suffix(".original")))
+                path.write_text(PRIVATE)
+                raise OSError(PRIVATE)
+
+        with patch("os.close", late):
+            status, (run,) = self.dispatch(offline=True)
+        self.assertEqual((status, json.loads(self.stdout)["status"]), (1, "incomplete"))
+        self.assertEqual(moved, [run / "result.original"])
+        self.assertEqual((run / "result.json").read_text(), PRIVATE)
+        for path in (run / "experiment.json", *moved):
+            result = json.loads(path.read_text())
+            self.assertEqual(result["status"], "incomplete")
+            self.assertIsNone(result["recommendation"])
+
+    def test_move_during_output_with_or_without_alarm_withdraws_both_originals(self):
+        test = self
+
+        class Output(io.StringIO):
+            def flush(self):
+                if getattr(self, "triggered", False):
+                    return
+                self.triggered = True
+                for name in ("experiment.json", "result.json"):
+                    path = test.engine.directory / name
+                    path.rename(path.with_suffix(".original"))
+                    path.write_text(PRIVATE)
+                if alarm:
+                    test.engine.elapsed_ms += 75_000
+                    signal.raise_signal(signal.SIGALRM)
+
+        for alarm in (False, True):
+            with self.subTest(alarm=alarm):
+                status, (run,) = self.dispatch(offline=True, output=Output())
+                self.assertEqual((status, json.loads(self.stdout)["status"]), (1, "confirmed"))
+                for name in ("experiment.json", "result.json"):
+                    path = run / name
+                    self.assertEqual(path.read_text(), PRIVATE)
+                    original = path.with_suffix(".original").read_text()
+                    if alarm:
+                        self.assertEqual(original, "")
+                    else:
+                        result = json.loads(original)
+                        self.assertEqual(result["status"], "incomplete")
+                        self.assertIsNone(result["recommendation"])
+
+    def test_terminal_alarm_alone_withdraws_success_without_a_second_write(self):
+        class Output(io.StringIO):
+            def write(self, text):
+                super().write(text)
+                signal.raise_signal(signal.SIGALRM)
+                return len(text)
+
+        status, (run,) = self.dispatch(offline=True, output=Output())
+        self.assertEqual((status, json.loads(self.stdout)["status"]), (1, "confirmed"))
+        for name in ("experiment.json", "result.json"):
+            result = json.loads((run / name).read_text())
+            self.assertEqual(result["status"], "incomplete")
+            self.assertIsNone(result["recommendation"])
+
+    def test_output_is_never_retried_after_partial_write_or_late_signal(self):
+        class Output(io.StringIO):
+            def write(self, text):
+                if fault == "short":
+                    return super().write(text[:8])
+                return super().write(text)
+
+            def flush(self):
+                if getattr(self, "triggered", False):
+                    return
+                self.triggered = True
+                if fault == "flush":
+                    raise OSError(PRIVATE)
+                signal.raise_signal(signal.SIGINT)
+
+        for fault in ("short", "flush", "signal"):
+            with self.subTest(fault=fault):
+                status, (run,) = self.dispatch(offline=True, output=Output())
+                self.assertEqual(status, int(fault != "signal"))
+                if fault == "short":
+                    self.assertEqual(len(self.stdout), 8)
+                else:
+                    self.assertEqual(len(self.stdout.splitlines()), 1)
+                for name in ("experiment.json", "result.json"):
+                    result = json.loads((run / name).read_text())
+                    self.assertEqual(result["status"], "confirmed" if fault == "signal" else "incomplete")
+                if fault == "signal":
+                    self.assertEqual(json.loads(self.stdout), result)
 
     def test_reused_call_id_and_failed_second_attempt_are_not_terminal(self):
         data = self.invoke("try_4", reply("confirm", 1))

@@ -6,19 +6,19 @@ START = time.monotonic()
 
 import argparse
 import contextlib
-import json
+import io
 import os
 from pathlib import Path
 import signal
 import sys
-import tempfile
 
 from advisor import MAX_CALLS, MAX_TOKENS, MODEL, price_cap
 from baseline import engine_path
 from engine import ENGINE_REVISION, integer, require
+from evidence import Evidence, output_parent
 from pi_host import NativeAdvisor, ReplyError, compact, runtime
 from self_build import MIB, admit
-from tune import MAX_TRIALS, confirm, rank_candidate, save
+from tune import MAX_TRIALS, confirm, rank_candidate
 from workload import ROOT
 
 
@@ -111,18 +111,19 @@ class Search:
         raise ValueError("Missing terminal action")
 
 
-def compare(args, run, report, deadline):
+def compare(args, evidence, report, deadline):
     with contextlib.ExitStack() as stack:
         bridge = None
         if args.sprite_model:
             report["stage"] = "model"
             advisor = NativeAdvisor(args.sprite_model, report, deadline, **args.caps)
             report["stage"] = "runtime"
-            bridge = stack.enter_context(runtime(run, args.pi_modules, advisor))
+            bridge = stack.enter_context(runtime(evidence.path, args.pi_modules, advisor))
             report["stage"] = "connector"
             advisor.connect(("tools", "tool_choice", "max_tokens"))
         report["stage"] = "checkout"
-        experiment = admit(run, args.engine, deadline, report)
+        evidence.check()
+        experiment = admit(evidence, args.engine, deadline, report)
         report["stage"] = "preparation"
         experiment.prepare()
         search = Search(experiment, deadline)
@@ -189,30 +190,12 @@ def display(data):
     print(f"{data['status']}: {verdict}. No settings changed.")
 
 
-def recover_evidence(run, report, start, deadline, end):
-    withdraw = report["status"] != "incomplete"
-    report.update(status="incomplete", stage="evidence", recommendation=None, finalist=None)
-    report.setdefault("failure", "evidence_failed")
-    data = result(report, start, deadline)
-    if not run:
-        return data
-    records = {"result.json": data, "experiment.json": report}
-    if withdraw:
-        for name in records:
-            path = run / name
-            try:
-                path.unlink(missing_ok=True)
-                path.with_suffix(".pending").unlink(missing_ok=True)
-            except OSError:
-                print(f"Could not withdraw {name}.", file=sys.stderr)
-    for name, record in records.items():
-        if not remaining_ms(end):
-            break
-        try:
-            save(run / name, record)
-        except (OSError, ValueError):
-            print(f"Could not finalize {name}.", file=sys.stderr)
-    return data
+def terminal(data, as_json):
+    if as_json:
+        return compact(data) + "\n"
+    with contextlib.redirect_stdout(io.StringIO()) as text:
+        display(data)
+    return text.getvalue()
 
 
 def execute(args, start):
@@ -223,54 +206,55 @@ def execute(args, start):
                   seconds=args.seconds, mode="sprite" if args.sprite_model else "offline",
                   engine_target=ENGINE_REVISION, timeline=[], samples=[], model_calls=0,
                   model_usage=[], discovery_ns=0, model_ns=0, recommendation=None, finalist=None)
-    run = None
-
-    def interrupt(signum, _):
-        report["stage"] = "deadline" if signum == signal.SIGALRM else "interrupted"
-        if time.monotonic() < end:
-            signal.setitimer(signal.ITIMER_REAL, max(0.001, end - time.monotonic()))
-        raise TimeoutError("Experiment interrupted")
-
-    old = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGALRM, signal.SIGINT, signal.SIGTERM)}
-    try:
+    with Evidence() as evidence:
         signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline - time.monotonic()))
         try:
             require(remaining_ms(deadline), "No work budget")
-            run = Path(tempfile.mkdtemp(prefix="work.", dir=args.output))
+            run = evidence.create(args.output)
             print(f"Private evidence: {run}", file=sys.stderr, flush=True)
-            save(run / "experiment.json", report)
-            decision = compare(args, run, report, deadline)
+            evidence.save("experiment.json", report)
+            decision = compare(args, evidence, report, deadline)
             report.update(decision, stage="complete")
-        except Exception as error:
+        except (Exception, KeyboardInterrupt) as error:
+            if evidence.interrupted or isinstance(error, KeyboardInterrupt):
+                report["stage"] = "deadline" if evidence.interrupted == signal.SIGALRM else "interrupted"
             reason = error.code if isinstance(error, ReplyError) else report["stage"] + "_failed"
             report.update(status="incomplete", failure=reason, recommendation=None, finalist=None)
-        signal.setitimer(signal.ITIMER_REAL, max(0.001, finalize_by - time.monotonic()))
-        trials = (event for event in report["timeline"] if "phase" in event)
-        for event, sample in zip(trials, report["samples"]):
-            if event["verified"] and "meets_target" in sample:
-                event["meets_target"] = sample["meets_target"]
-        if run:
-            save(run / "experiment.json", report)
-        data = result(report, start, deadline)
-        if run:
-            save(run / "result.json", data)
-        require(remaining_ms(finalize_by), "No evidence budget")
-    except (OSError, ValueError):
-        signal.setitimer(signal.ITIMER_REAL, max(0.001, end - time.monotonic()))
-        data = recover_evidence(run, report, start, deadline, end)
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        for sig, handler in old.items():
-            signal.signal(sig, handler)
-    if data["status"] == "incomplete":
-        print(f"Incomplete at {data['stage']}; no recommendation.", file=sys.stderr)
-        if data["stage"] in GUIDANCE:
-            print(GUIDANCE[data["stage"]], file=sys.stderr)
-    if args.json:
-        print(compact(data))
-    else:
-        display(data)
-    return int(data["status"] == "incomplete")
+        finally:
+            evidence.working = False
+
+        def publish():
+            trials = (event for event in report["timeline"] if "phase" in event)
+            for event, sample in zip(trials, report["samples"]):
+                if event["verified"] and "meets_target" in sample:
+                    event["meets_target"] = sample["meets_target"]
+            data = result(report, start, deadline)
+            evidence.save("experiment.json", report)
+            evidence.save("result.json", data)
+            return terminal(data, args.json)
+
+        def recover():
+            report.update(status="incomplete", stage="evidence", recommendation=None, finalist=None)
+            report.setdefault("failure", "evidence_failed")
+            data = result(report, start, deadline)
+            for name, record in (("experiment.json", report), ("result.json", data)):
+                if not remaining_ms(end):
+                    break
+                try:
+                    evidence.save(name, record)
+                except (OSError, ValueError):
+                    print(f"Could not finalize {name}.", file=sys.stderr)
+            return terminal(data, args.json)
+
+        if report["status"] == "incomplete":
+            evidence.interrupted = None
+        evidence.finish(publish, recover, sys.stdout, lambda: remaining_ms(finalize_by), deadline=end)
+    if report["status"] == "incomplete":
+        print(f"Incomplete at {report['stage']}; no recommendation.", file=sys.stderr)
+        if report["stage"] in GUIDANCE:
+            print(GUIDANCE[report["stage"]], file=sys.stderr)
+        return 1
+    return 0
 
 
 def parse_args():
@@ -288,9 +272,7 @@ def parse_args():
     for kind in ("prompt", "completion"):
         parser.add_argument(f"--max-{kind}-usd-per-token", type=price_cap, metavar="USD", help="default zero")
     args = parser.parse_args()
-    args.output = args.output.resolve()
-    if not args.output.is_dir() or args.output.is_relative_to(ROOT):
-        parser.error("Choose an existing results directory outside the checkout")
+    args.output = output_parent(args.output, ROOT, parser)
     if not args.engine or not 1 <= args.seconds <= SECONDS:
         parser.error("Provide an engine executable and a budget of 1–75 seconds")
     if args.sprite_model is not None and not MODEL.fullmatch(args.sprite_model):

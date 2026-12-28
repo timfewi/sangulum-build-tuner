@@ -27,6 +27,12 @@ def base(status, **changes):
 
 
 class SharedBuildTests(unittest.TestCase):
+    def test_rebuild_after_cache_corruption_cannot_replace_a_required_hit(self):
+        cold = base("built", executed=True)
+        rebuilt = base("built", executed=True, job_id="new", reason="Reuse disabled after corruption")
+        with self.assertRaisesRegex(ValueError, "Unexpected artifact decisions"):
+            validate_group("artifact", [cold, rebuilt], False)
+
     def test_hit_cannot_claim_a_run_or_a_verdict(self):
         self.assertIsNone(validate_work(base("hit"), "artifact", 1))
         for change in ({"command_ns": 1}, {"executed": True}, {"tests_run": True},

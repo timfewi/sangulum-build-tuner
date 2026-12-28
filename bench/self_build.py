@@ -10,15 +10,15 @@ import time
 from pathlib import Path
 
 from baseline import executable, inputs
-from engine import Engine, check_run, integer, object_roots, require
+from engine import Engine, integer, object_roots, require
 from prepare import PACKAGE_DIR
-from tune import Experiment, WORKLOAD, binary_of, save, source_of
+from tune import Experiment, WORKLOAD, binary_of, source_of
 from workload import ROOT, digest
 
 
 MIB = 1 << 20
 SCRIPTS = ("agent.py", "self_build.py", "pi_host.py", "pi_agent.mjs", "tune.py",
-           "engine.py", "advisor.py", "prepare.py", "report.py")
+           "engine.py", "evidence.py", "advisor.py", "prepare.py", "report.py")
 
 
 def estimates(host, directory):
@@ -67,24 +67,18 @@ def check_checkout(engine, info):
 
 class SelfBuildEngine(Engine):
     def validate_object(self, data, name, operation, parent, argv):
-        old = self.objects.get(name, {}).get("runs", [])
         require(data["backend"] == "directory" and data["vm"] is data["work"] is None
-                and data["source_mode"] == "git_archive" and data["archive_sha256"] == self.archive_sha256
-                and data["runs"][:len(old)] == old and (not data["runs"] or data["run"] == data["runs"][-1]),
+                and data["source_mode"] == "git_archive" and data["archive_sha256"] == self.archive_sha256,
                 "Unexpected execution or input")
         super().validate_object(data, name, operation, parent, argv)
-        if argv is not None and operation != "inspect":
-            check_run(data)
-            for key, text in zip(("stdout", "stderr"), self.streams(), strict=True):
-                require(hashlib.sha256(text.encode()).hexdigest() == data["run"][key + "_sha256"],
-                        "Unverified command log")
 
 
-def admit(directory, path, deadline, report):
+def admit(evidence, path, deadline, report):
+    directory = evidence.path
     info = inputs(directory, "tuner", path)
     info.pop("invocation")
     info["runner_sha256"].update({"bench/" + name: digest(ROOT / "bench" / name) for name in SCRIPTS})
-    engine = SelfBuildEngine(path, directory, info["revision"], deadline)
+    engine = SelfBuildEngine(path, directory, info["revision"], deadline, evidence=evidence)
     engine.cleanup_deadline += min(1, report["seconds"] / 10)
     engine.env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_NO_REPLACE_OBJECTS="1")
     info["tools_sha256"] = tools(engine)
@@ -96,13 +90,13 @@ def admit(directory, path, deadline, report):
                        timeout=deadline - time.monotonic())
         engine.archive_sha256 = info["archive_sha256"] = digest(archive)
     report["machine"] = estimates(info["host"], directory)
-    save(directory / "inputs.json", info)
-    return SelfBuild(engine, info, report)
+    evidence.save("inputs.json", info)
+    return SelfBuild(engine, info, report, evidence)
 
 
 class SelfBuild(Experiment):
-    def __init__(self, engine, info, report):
-        super().__init__(engine, info, report)
+    def __init__(self, engine, info, report, evidence=None):
+        super().__init__(engine, info, report, evidence)
         self.info = info
 
     def run_step(self, sample, phase, argv):

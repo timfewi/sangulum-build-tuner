@@ -232,6 +232,7 @@ class Advisor:
             {"role": "user", "content": json.dumps(state)},
         ]
         reply, _ = self.complete(messages, response_format={"type": "json_object"})
+        require(reply.get("model") == self.model, "Unexpected response model")
         action = parse_action(reply, allowed)
         self.report["actions"].append(action)
         return action

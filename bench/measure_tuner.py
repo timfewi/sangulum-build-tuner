@@ -16,11 +16,10 @@ from pathlib import Path
 
 from baseline import allocated, command, engine_path, executable
 from check_replay import check_dropped, unchanged_state
-from engine import Engine, ROOTS, check_run, envelope, integer, object_roots, require
+from engine import Engine, check_operation, check_run, envelope, integer, object_roots, require
 from measure_tiny import COUNTS, SHA, capabilities, digest, peak_overlap
-from metrics import scope_snapshot
-from prepare import PROGRAM, commands, decode, verify
-from tune import save
+from metrics import save, scope_snapshot
+from prepare import PROGRAM, commands, preparation_times, verify
 from workload import MAIN, USAGE, WORKLOADS
 
 
@@ -206,8 +205,7 @@ class Benchmark:
         data = envelope(raw["stdout"], op, raw["exit"])
         require(data["ok"], f"{label} exited {raw['exit']}")
         if op in ("prepare", "fork", "exec", "inspect", "drop"):
-            require(integer(data["duration_ns"]) and 0 < data["duration_ns"] <= event["end_ns"] - start,
-                    "Invalid CLI operation timing")
+            check_operation(data, event["end_ns"] - start)
         self.remaining()
         return data
 
@@ -237,18 +235,12 @@ class Benchmark:
                 f"Wrong object, input or shared work for {name}")
         with self.lock:
             engine = self.engine
-            old = engine.objects.get(name, {}).get("runs", [])
-            require(obj["runs"][:len(old)] == old and (not obj["runs"] or obj["run"] == obj["runs"][-1]),
-                    "Inconsistent run evidence")
             engine.sequence += 1
             engine.validate_object(obj, name, op, parent, argv)
             if not argv:
                 return obj
-            check_run(obj)
-            run = obj["run"]
             streams = engine.streams()
-            for key, text in zip(("stdout", "stderr"), streams, strict=True):
-                require(hashlib.sha256(text.encode()).hexdigest() == run[key + "_sha256"], "Log digest mismatch")
+            check_run(obj, streams)
             return (obj, *streams)
 
     def prepare(self, name):
@@ -259,16 +251,8 @@ class Benchmark:
         else:
             base, out, err = self.operation("seed", "prepare", name, *options,
                                             argv=[sys.executable, "-B", str(SETUP), "--in-place"])
-            require(not err, "Unexpected setup diagnostic")
             seed = {"binary_sha256": product(Path(base["workspace_path"])), "tests": len(TUNER.tests)}
-            for (phase, argv), line in zip(commands().items(), out.splitlines(), strict=True):
-                step = decode(line)
-                require(step["phase"] == phase and step["argv"] == argv and integer(step["exit"]) and step["exit"] == 0
-                        and step["timed_out"] is False and integer(step["elapsed_ns"]) and step["elapsed_ns"] > 0
-                        and all(step["env"][k] == base["env"][k] for k in ROOTS), "Invalid seed execution")
-                verify(phase, step["stdout"], step["stderr"])
-                seed[phase + "_ns"] = step["elapsed_ns"]
-            require(sum(seed[k + "_ns"] for k in commands()) <= base["run"]["duration_ns"], "Invalid seed timing")
+            seed.update(preparation_times(base, out, err))
             self.result["seed"] = seed
         require(TUNER.hashes(Path(base["workspace_path"])) == self.info["files_sha256"], "Wrong seed sources")
         return base, unchanged_state(base)

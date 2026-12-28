@@ -3,6 +3,7 @@
 from statistics import median
 
 from advisor import numeric_usage
+from evidence import Evidence
 from workload import BUILD, TEST, WORKLOADS
 
 
@@ -69,7 +70,7 @@ def usage_table(records):
             f"<tbody>{''.join(rows)}</tbody></table></div>")
 
 
-def publish(run, report):
+def render(report):
     title, detail = summary(report)
     samples = report["samples"]
     mode = "Sprite connector" if report["mode"] == "sprite" else "Offline"
@@ -80,7 +81,7 @@ def publish(run, report):
         prefix = "env -u BLOOD_JOBS" if jobs is None else f"BLOOD_JOBS={WORKERS[jobs]}"
         recipe = (f"<h2>Selected build and checks</h2><pre>{prefix} blood {' '.join(BUILD)} ./program\n"
                   f"env -u BLOOD_JOBS BLOOD_NO_VERDICT_CACHE=1 blood {' '.join(TEST)}\n./program --help</pre>")
-    page = f"""<!doctype html>
+    return f"""<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>{title} · Sangulum Build Tuner</title>
@@ -114,9 +115,10 @@ Only the three new confirmation pairs decide the recommendation.</p>
 <pre>"$TUNER" tune --offline --engine "$SANGULUM_ENGINE" --output "$RESULTS"</pre>
 </main></html>
 """
-    directory = run / "public"
-    directory.mkdir()
-    path = directory / "index.html"
-    path.write_text(page, encoding="utf-8")
-    path.chmod(0o400)
-    print(f"Read-only report: {path}", flush=True)
+
+
+def publish(run, report):
+    with Evidence() as evidence:
+        evidence.attach(run)
+        evidence.page(render(report))
+    print(f"Read-only report: {run / 'public/index.html'}", flush=True)

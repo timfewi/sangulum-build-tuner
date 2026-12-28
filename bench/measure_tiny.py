@@ -15,8 +15,7 @@ from pathlib import Path
 
 from baseline import allocated, command, engine_path
 from engine import RUN_FIELDS, check_result, envelope, history, integer, require
-from metrics import sample_disk, scope_snapshot
-from tune import save
+from metrics import sample_disk, save, scope_snapshot
 
 
 FIXTURE = "d9515881ebdd0cf84a90fc251032d2caca35ffad5755e081e3bc59d5fbce20df"

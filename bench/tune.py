@@ -8,15 +8,16 @@ import os
 import shutil
 import signal
 import sys
-import tempfile
 import time
+import weakref
 from pathlib import Path
 
 from advisor import Advisor, MAX_CALLS, MODEL, price_cap
 from baseline import allocated, engine_path, executable, inputs
-from engine import ENGINE_REVISION, Engine, ROOTS, object_bytes, object_roots, require
-from prepare import PACKAGE_DIR, PROGRAM, commands, decode, verify
-from report import public_result, publish
+from engine import ENGINE_REVISION, Engine, object_bytes, object_roots, require
+from evidence import Evidence, output_parent, write_once
+from prepare import PACKAGE_DIR, PROGRAM, commands, preparation_times, verify
+from report import public_result, render
 from workload import MAIN, ROOT, WORKLOADS, digest
 
 
@@ -27,20 +28,24 @@ MAX_SECONDS = 80
 MAX_TRIALS = 10
 
 
-def save(path: Path, data: dict):
-    pending = path.with_suffix(".pending")
-    pending.write_text(json.dumps(data, indent=2) + "\n")
-    pending.replace(path)
-
-
-def print_retention(run: Path):
+def print_retention(evidence, page):
+    run = evidence.path
+    pinned = evidence.pinned_path()
     try:
-        size = allocated(run) + run.stat().st_blocks * 512
+        size = allocated(pinned) + pinned.stat().st_blocks * 512
     except OSError as error:
-        print(f"Retained evidence: {run} (allocation unavailable: {error})", file=sys.stderr)
-        return
-    print(f"Retained evidence: {run} — {size} allocated bytes ({size / 2**20:.1f} MiB); "
-          "shared reflink blocks may count more than once", flush=True)
+        output = sys.stderr
+        text = f"Retained evidence: {run} (allocation unavailable: {error})\n"
+    else:
+        output = sys.stdout
+        text = (f"Retained evidence: {run} — {size} allocated bytes ({size / 2**20:.1f} MiB); "
+                "shared reflink blocks may count more than once\n")
+    evidence.check()
+    deadline = evidence.arm()
+    if page:
+        write_once(sys.stdout, f"Read-only report: {run / 'public/index.html'}\n")
+    write_once(output, text)
+    evidence.disarm(deadline)
 
 
 def meets_target(control, candidate):
@@ -130,25 +135,22 @@ def trial_commands(jobs=None):
 
 
 def verify_original(engine, base):
-    stdout, stderr = engine.streams()
-    steps = [decode(line) for line in stdout.splitlines()]
-    require(not stderr and [s["phase"] for s in steps] == ["build", "test", "probe"]
-            and all(s["exit"] == 0 and not s["timed_out"] for s in steps), "Incomplete preparation")
-    require(all(step["env"][key] == base["env"][key] for step in steps for key in ROOTS),
-            "Setup did not use the reported private roots")
-    for step, (phase, argv) in zip(steps, commands().items(), strict=True):
-        require(step["argv"] == argv, "Wrong setup command")
-        verify(phase, step["stdout"], step["stderr"])
+    timings = preparation_times(base, *engine.streams())
     return {
         "base_id": base["id"], "duration_ns": base["duration_ns"],
         "run_id": base["run"]["run_id"], "binary_sha256": digest(binary_of(base)),
-        **{s["phase"] + "_ns": s["elapsed_ns"] for s in steps},
+        **timings,
     }
 
 
 class Experiment:
-    def __init__(self, engine: Engine, info: dict, report: dict):
+    def __init__(self, engine: Engine, info: dict, report: dict, evidence=None):
         self.engine = engine
+        if evidence is None:
+            evidence = Evidence()
+            weakref.finalize(self, evidence.close)
+            evidence.attach(engine.directory)
+        self.evidence = evidence
         self.report = report
         self.original = info["files_sha256"]
         self.edited = self.original | {MAIN: info["edited_sha256"]}
@@ -163,7 +165,7 @@ class Experiment:
         self.checkpoint()
 
     def checkpoint(self):
-        save(self.engine.directory / "experiment.json", self.report)
+        self.evidence.save("experiment.json", self.report)
 
     def run_step(self, sample, phase, argv):
         reply = self.engine.call("exec", sample["branch"], argv=argv)
@@ -240,11 +242,7 @@ class Experiment:
         return sample
 
 
-def expire(*_):
-    raise RuntimeError("Elapsed budget exhausted")
-
-
-def run_experiment(prog, description, evaluate=None, extra_scripts=()):
+def run_experiment(prog, description, evaluate=None, extra_scripts=(), *, verdict=None):
     parser = argparse.ArgumentParser(prog=prog, description=description, allow_abbrev=False)
     parser.add_argument("--engine", type=engine_path, default=os.getenv("SANGULUM_ENGINE"),
                         help="absolute engine executable (or SANGULUM_ENGINE)")
@@ -273,24 +271,16 @@ def run_experiment(prog, description, evaluate=None, extra_scripts=()):
             caps = {"prompt_cap": prompt, "completion_cap": completion}
     if not args.engine or not 1 <= args.seconds <= MAX_SECONDS:
         parser.error("Provide an engine executable and a budget of 1–80 seconds")
-    directory = args.output.resolve()
-    if not directory.is_dir() or directory.is_relative_to(ROOT):
-        parser.error("Choose an existing results directory outside the checkout")
+    directory = output_parent(args.output, ROOT, parser)
     as_json = getattr(args, "json", False)
-    with contextlib.redirect_stdout(sys.stderr if as_json else sys.stdout):
-        report = execute_experiment(prog, args, directory, model, caps, evaluate, extra_scripts)
-    if as_json:
-        print(json.dumps(public_result(report), allow_nan=False))
-    elif evaluate is None and report["status"] != "incomplete":
-        print(f"{report['status']}: " + (f"BLOOD_JOBS={report['recommended_jobs']}"
-                                       if report["recommended_jobs"] else "keep the default"))
+    output = sys.stdout
+    with contextlib.redirect_stdout(sys.stderr if as_json else output):
+        report = execute_experiment(prog, args, directory, model, caps, evaluate, extra_scripts, output, verdict)
     return None if report["status"] == "incomplete" else report
 
 
-def execute_experiment(prog, args, directory, model, caps, evaluate, extra_scripts):
+def execute_experiment(prog, args, directory, model, caps, evaluate, extra_scripts, output=None, verdict=None):
     os.umask(0o077)
-    run = Path(tempfile.mkdtemp(prefix="work.", dir=directory))
-    print(f"Evidence: {run}", flush=True)
     start = time.monotonic()
     report = {
         "experiment": prog, "status": "incomplete", "seconds": args.seconds, "samples": [],
@@ -299,21 +289,22 @@ def execute_experiment(prog, args, directory, model, caps, evaluate, extra_scrip
         "discovery_ns": 0, "model_ns": 0, "engine_target": ENGINE_REVISION,
     }
     deadline = start + args.seconds
-    previous = signal.signal(signal.SIGALRM, expire)
-    try:
-        signal.setitimer(signal.ITIMER_REAL, args.seconds)
-        save(run / "experiment.json", report)
+
+    def compare():
+        run = evidence.create(directory)
+        print(f"Evidence: {run}", flush=True)
+        evidence.save("experiment.json", report)
         info = inputs(run, "tuner", args.engine)
         if model:
             info.pop("invocation")
         info["engine_sha256"] = digest(Path(args.engine))
-        for script in ("bench/engine.py", "bench/prepare.py", "bench/tune.py",
+        for script in ("bench/engine.py", "bench/evidence.py", "bench/prepare.py", "bench/tune.py",
                        "bench/advisor.py", "bench/report.py", *extra_scripts):
             info["runner_sha256"][script] = digest(ROOT / script)
-        save(run / "inputs.json", info)
-        engine = Engine(args.engine, run, info["revision"], deadline)
+        evidence.save("inputs.json", info)
+        engine = Engine(args.engine, run, info["revision"], deadline, evidence=evidence)
         require(engine.sha256 == info["engine_sha256"], "Engine changed before preparation")
-        experiment = Experiment(engine, info, report)
+        experiment = Experiment(engine, info, report, evidence)
         experiment.prepare()
         if evaluate is None:
             advisor = Advisor(model, report, engine.deadline, **caps) if model else None
@@ -322,20 +313,51 @@ def execute_experiment(prog, args, directory, model, caps, evaluate, extra_scrip
             decision = evaluate(experiment)
         engine.call("inspect", "original")
         require(digest(Path(args.engine)) == info["engine_sha256"], "Engine changed during comparison")
-        signal.setitimer(signal.ITIMER_REAL, 0)
         require(time.monotonic() <= deadline, "Elapsed budget exhausted")
-        report.update(decision)
-    except Exception as error:
-        report["error"] = str(error)
-        print(f"Incomplete: {error}", file=sys.stderr)
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
-        report["elapsed_s"] = time.monotonic() - start
-        save(run / "experiment.json", report)
+        return decision
+
+    def terminal():
+        if getattr(args, "json", False):
+            return json.dumps(public_result(report), allow_nan=False) + "\n"
+        if verdict is not None and report["status"] != "incomplete":
+            return verdict(report) + "\n"
+        if evaluate is None and report["status"] != "incomplete":
+            jobs = report["recommended_jobs"]
+            return f"{report['status']}: " + (f"BLOOD_JOBS={jobs}\n" if jobs else "keep the default\n")
+
+    def publish():
+        evidence.save("experiment.json", report)
         if evaluate is None:
-            publish(run, report)
-        print_retention(run)
+            evidence.page(render(report))
+        print_retention(evidence, page=evaluate is None)
+        return terminal()
+
+    def recover():
+        report.update(status="incomplete", error="Evidence finalization failed")
+        for key in ("recommended_jobs", "finalist_jobs", "stopped"):
+            report.pop(key, None)
+        try:
+            evidence.save("experiment.json", report)
+            if evaluate is None:
+                evidence.page(render(report))
+        except (OSError, ValueError):
+            print("Could not finalize incomplete evidence.", file=sys.stderr)
+        return terminal()
+
+    with Evidence() as evidence:
+        signal.setitimer(signal.ITIMER_REAL, args.seconds)
+        try:
+            decision = compare()
+        except (Exception, KeyboardInterrupt) as error:
+            decision = dict(status="incomplete", error=str(error))
+            evidence.interrupted = None
+        finally:
+            evidence.working = False
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        report.update(decision, elapsed_s=time.monotonic() - start)
+        evidence.finish(publish, recover, output if output is not None else sys.stdout)
+    if "error" in report:
+        print(f"Incomplete: {report['error']}", file=sys.stderr)
     return report
 
 

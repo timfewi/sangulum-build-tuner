@@ -1,5 +1,6 @@
-"""Read-only resource observations for disposable benchmark runs."""
+"""Resource observations and private records for standalone benchmarks."""
 
+import json
 import os
 import re
 import stat
@@ -8,6 +9,13 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+
+
+def save(path: Path, data: dict):
+    """Replace a measurement record in an exclusively controlled benchmark directory."""
+    pending = path.with_suffix(".pending")
+    pending.write_text(json.dumps(data, indent=2) + "\n")
+    pending.replace(path)
 
 
 def scope_snapshot(expected=None, *, partial=True):

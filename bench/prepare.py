@@ -47,6 +47,20 @@ def verify(phase, stdout, stderr, edited=None):
         (edited or tuner).verify_output(stdout, stderr, edited=edited is not None)
 
 
+def preparation_times(base, stdout, stderr):
+    require(not stderr, "Unexpected setup diagnostic")
+    timings = {}
+    for (phase, argv), line in zip(commands().items(), stdout.splitlines(), strict=True):
+        step = decode(line)
+        require(step["phase"] == phase and step["argv"] == argv and integer(step["exit"]) and step["exit"] == 0
+                and step["timed_out"] is False and integer(step["elapsed_ns"]) and step["elapsed_ns"] > 0
+                and all(step["env"][k] == base["env"][k] for k in ROOTS), "Invalid seed execution")
+        verify(phase, step["stdout"], step["stderr"])
+        timings[phase + "_ns"] = step["elapsed_ns"]
+    require(sum(timings.values()) <= base["run"]["duration_ns"], "Invalid seed timing")
+    return timings
+
+
 def main():
     in_place = sys.argv[1:] == ["--in-place"]
     source = Path.cwd() if in_place else shutil.copytree(Path(sys.argv[1]), Path.cwd() / PACKAGE_DIR)

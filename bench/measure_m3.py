@@ -14,7 +14,7 @@ from pathlib import Path
 
 from baseline import allocated, command, engine_path, executable
 from engine import ENGINE_REVISION, Engine, check_result, envelope, integer, require
-from tune import save
+from metrics import save
 from workload import ROOT, TEST, WORKLOADS, digest
 
 

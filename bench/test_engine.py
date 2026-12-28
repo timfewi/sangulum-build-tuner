@@ -1,15 +1,150 @@
+import contextlib
+import hashlib
+import io
 import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from engine import Engine, ROOTS, check_result, envelope, history, object_bytes
+import build_linux
+from engine import ENGINE_ARCHIVE_SHA256, ENGINE_REVISION, Engine, ROOTS, check_result, envelope, history, object_bytes
+from evidence import Evidence
 from tune import search_and_confirm, trial_commands
+from workload import ROOT
 
 
 class ContractTests(unittest.TestCase):
+    def test_linux_builder_and_public_export_share_the_engine_pin(self):
+        output = io.StringIO()
+        with patch.object(sys, "argv", ["build_linux.py", "--engine-revision"]), \
+                contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as exit:
+            build_linux.main()
+        self.assertEqual(exit.exception.code, 0)
+        self.assertEqual(output.getvalue().strip(), ENGINE_REVISION)
+        self.assertEqual(build_linux.ENGINE_ARCHIVE_SHA256, ENGINE_ARCHIVE_SHA256)
+        readme = (ROOT / "README.md").read_text()
+        self.assertIn(f"Supported engine: [{ENGINE_REVISION}]", readme)
+        self.assertIn(f"sangulum-engine/tree/{ENGINE_REVISION})", readme)
+        self.assertIn(f"printf '%s  %s\\n' {ENGINE_ARCHIVE_SHA256} ", readme)
+
+    def command_fixture(self, operation="exec", *, pinned=False):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        evidence = None
+        if pinned:
+            evidence = self.enterContext(Evidence())
+            evidence.attach(root)
+        engine = Engine(sys.executable, root, "revision", time.monotonic() + 10, evidence=evidence)
+        paths = {key: engine.home / key for key in (*ROOTS, "workspace")}
+        for path in paths.values():
+            path.mkdir()
+        run = dict(run_id="r", argv=["build"], result="success", exit_code=0, input_id="r",
+                   started_at_ns=3, finished_at_ns=10, duration_ns=6, changes_error="", evidence_error="",
+                   launch_failed=False, workspace_sha256="b" * 64, output_sha256="c" * 64)
+        for key, raw in (("stdout", b"built\r\n"), ("stderr", b"warning\n")):
+            path = engine.home / key
+            path.write_bytes(raw)
+            run[key + "_path"] = str(path)
+            run[key + "_sha256"] = hashlib.sha256(raw).hexdigest()
+        base = operation == "prepare"
+        data = dict(schema_version=1, operation=operation, ok=True, name="sample", id="id", revision="revision",
+                    state="ready", kind="base" if base else "branch", copy_mode="import" if base else "full",
+                    workspace_path=str(paths["workspace"]), env={k: str(paths[k]) for k in ROOTS},
+                    parent_id="" if base else "parent", duration_ns=9, runs=[run], run=run, run_ids=["r"],
+                    capabilities=dict(filesystem_snapshot=True, hardware_isolation=False,
+                                      memory_snapshot=False, process_resume=False))
+        if not base:
+            engine.objects["sample"] = data | dict(runs=[], run_ids=[], run=None)
+        return engine, data
+
+    def command_reply(self, data, code=0):
+        return patch("engine.command", return_value=dict(stdout=json.dumps(data), exit=code, timed_out=False,
+                                                        elapsed_ns=10, user_s=1, system_s=0, peak_rss_kib=32))
+
+    def test_cli_log_copy_uses_the_pinned_directory_and_rejects_replaced_entries(self):
+        engine, data = self.command_fixture(pinned=True)
+        with self.command_reply(data):
+            engine.call("exec", "sample", argv=["build"])
+        self.assertEqual(engine.streams(), ("built\r\n", "warning\n"))
+        logs = engine.directory / "logs"
+        target = engine.directory / "owner"
+        target.write_bytes(b"untouched")
+        (logs / "001.stdout").rename(logs / "original")
+        (logs / "001.stdout").symlink_to(target)
+        with self.assertRaises(OSError):
+            engine.open_log("stdout", "rb").close()
+        logs.rename(engine.directory / "moved")
+        logs.mkdir(mode=0o700)
+        with self.assertRaisesRegex(ValueError, "directory moved"):
+            engine.open_log("stderr", "xb").close()
+        self.assertEqual(list(logs.iterdir()), [])
+        self.assertEqual(target.read_bytes(), b"untouched")
+
+    def test_unavailable_input_cannot_reproduce_an_expected_failure(self):
+        engine, _ = self.command_fixture()
+        engine.runs["failed"] = dict(run_id="failed", exit_code=1, argv=["build"])
+        reply = dict(schema_version=1, operation="replay", ok=False,
+                     error=dict(code="input_unavailable", message="Missing completion proof"))
+        with self.command_reply(reply, 1), self.assertRaisesRegex(RuntimeError, "replay: input_unavailable"):
+            engine.call("replay", "repair", run_id="failed", expected_exit=1)
+        self.assertNotIn("repair", engine.objects)
+        self.assertEqual(list(engine.runs), ["failed"])
+
+    def test_prepare_and_exec_need_bounded_times_and_exact_copied_logs(self):
+        for operation in ("prepare", "exec"):
+            for field, value in (("duration_ns", 10), ("duration_ns", True), ("launch_failed", True),
+                                 ("evidence_error", "missing"), ("changes_error", "error"),
+                                 ("stdout_sha256", hashlib.sha256(b"built\n").hexdigest()),
+                                 ("stderr_sha256", hashlib.sha256(b"").hexdigest())):
+                engine, data = self.command_fixture(operation)
+                data["run"][field] = value
+                with self.subTest(operation=operation, field=field, value=value), self.command_reply(data), \
+                        self.assertRaises(ValueError):
+                    engine.call(operation, "sample", argv=["build"])
+                self.assertEqual(engine.last_usage["peak_rss_kib"], 32)
+                self.assertTrue((engine.directory / "operations.jsonl").is_file())
+            engine, data = self.command_fixture(operation)
+            with self.command_reply(data):
+                engine.call(operation, "sample", argv=["build"])
+            self.assertEqual(engine.streams(), ("built\r\n", "warning\n"))
+
+    def test_operation_cannot_exceed_client_elapsed_or_use_boolean_time(self):
+        for duration in (11, 0, True):
+            engine, data = self.command_fixture()
+            data["duration_ns"] = duration
+            with self.subTest(duration=duration), self.command_reply(data), \
+                    self.assertRaisesRegex(ValueError, "operation timing"):
+                engine.call("exec", "sample", argv=["build"])
+            self.assertEqual(engine.pending, {"sample": ["build"]})
+
+    def test_expected_failure_and_recovery_inspection_are_not_success_measurements(self):
+        engine, data = self.command_fixture()
+        data["ok"] = False
+        data["run"].update(result="failed", exit_code=1)
+        with self.command_reply(data, 1):
+            engine.call("exec", "sample", argv=["build"], expected_exit=1)
+        self.assertEqual(engine.runs["r"]["exit_code"], 1)
+        self.assertEqual(engine.streams()[1], "warning\n")
+        engine, data = self.command_fixture("inspect")
+        engine.pending["sample"] = ["build"]
+        data["run"].update(result="interrupted", exit_code=None, duration_ns=0, finished_at_ns=0)
+        with self.command_reply(data):
+            engine.call("inspect", "sample")
+        self.assertNotIn("sample", engine.pending)
+        self.assertIsNone(engine.runs["r"]["exit_code"])
+
+    def test_changed_hash_in_inspected_history_is_rejected(self):
+        engine, data = self.command_fixture()
+        with self.command_reply(data):
+            engine.call("exec", "sample", argv=["build"])
+        data.update(operation="inspect")
+        data["run"]["stdout_sha256"] = "0" * 64
+        with self.command_reply(data), self.assertRaisesRegex(ValueError, "Inconsistent run evidence"):
+            engine.call("inspect", "sample")
+
     def test_error_json_takes_precedence_over_the_process_code(self):
         for operation, code in (("fork", "busy"), ("exec", "runner_lost"), ("prepare", "worker_lost")):
             error = {

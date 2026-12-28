@@ -1,5 +1,6 @@
 """Client for the public local Sangulum CLI v1. Keep raw replies before interpreting them."""
 
+import hashlib
 import json
 import os
 import re
@@ -10,8 +11,8 @@ from baseline import allocated, command, environment, executable
 from workload import ROOT, digest
 
 
-ENGINE_REVISION = "afa97b6400a6802372aea58b81cbf13d447b6b50"
-ENGINE_ARCHIVE_SHA256 = "249c8b4a94683ea13e3af9391aafbc4865cb61f758920b90b0bebf760ce3d215"
+ENGINE_REVISION = "1a70ea1e9b38ec424e8eafd4ff3be8d72a286690"
+ENGINE_ARCHIVE_SHA256 = "53145de596f62c76bafb7e35bf24bcf75a96257c43aef4b93b10dfd03ce65945"
 ROOTS = ("BLOOD_DB", "BLOOD_CACHE_DIR", "BLOOD_PKG_CACHE", "XDG_CACHE_HOME", "TMPDIR", "SANGULUM_OUTPUT_DIR")
 RUN_FIELDS = (
     "run_id", "argv", "result", "exit_code", "started_at_ns", "finished_at_ns",
@@ -74,15 +75,28 @@ def check_result(data, code, expected_exit, replay_of):
                 and code == replay_of["exit_code"], "Replay did not reproduce the requested run")
 
 
-def check_run(obj):
+def check_operation(obj, elapsed_ns):
+    duration = obj.get("duration_ns")
+    require(integer(elapsed_ns) and integer(duration) and 0 < duration <= elapsed_ns,
+            "Invalid CLI operation timing")
+
+
+def check_run(obj, streams=None):
     check_result(obj, 0, 0, None)
     run = obj["run"]
-    require(0 < run["started_at_ns"] < run["finished_at_ns"] and 0 < run["duration_ns"] <= obj["duration_ns"]
-            and run["launch_failed"] is False and run["changes_error"] == run["evidence_error"] == "",
+    require(integer(obj.get("duration_ns")) and integer(run.get("exit_code"))
+            and all(integer(run.get(k)) for k in ("started_at_ns", "finished_at_ns", "duration_ns"))
+            and 0 < run["started_at_ns"] < run["finished_at_ns"] and 0 < run["duration_ns"] <= obj["duration_ns"]
+            and run.get("launch_failed") is False and run.get("changes_error") == run.get("evidence_error") == "",
             "Incomplete execution evidence")
     if obj["operation"] == "exec":
-        require(run["input_id"] == run["run_id"] and all(re.fullmatch("[0-9a-f]{64}", run[key])
+        require(run.get("input_id") == run["run_id"] and all(
+                isinstance(run.get(key), str) and re.fullmatch("[0-9a-f]{64}", run[key])
                 for key in ("workspace_sha256", "output_sha256")), "Missing execution input or output evidence")
+    if streams is not None:
+        for key, text in zip(("stdout", "stderr"), streams, strict=True):
+            require(hashlib.sha256(text.encode()).hexdigest() == run.get(key + "_sha256"),
+                    "Log digest mismatch")
 
 
 def history(data: dict, previous: list, argv: list[str] | None) -> list:
@@ -114,16 +128,21 @@ def history(data: dict, previous: list, argv: list[str] | None) -> list:
 
 
 class Engine:
-    def __init__(self, path: str, directory: Path, revision: str, deadline: float):
+    def __init__(self, path: str, directory: Path, revision: str, deadline: float, *, evidence=None):
         self.path = path
         self.sha256 = digest(Path(path))
         self.directory = directory
         self.revision = revision
         self.deadline = deadline
         self.cleanup_deadline = deadline
+        self.evidence = evidence
         self.home = directory / "engine"
-        self.logs = directory / "logs"
-        for folder in (self.home, self.logs, directory / "tmp", directory / "home"):
+        if evidence is None:
+            self.logs = directory / "logs"
+            self.logs.mkdir(mode=0o700)
+        else:
+            evidence.subdirectory("logs")
+        for folder in (self.home, directory / "tmp", directory / "home"):
             folder.mkdir(mode=0o700)
         self.env = environment(directory, directory / "cache")
         self.env.pop("BLOOD_CACHE_DIR")
@@ -137,6 +156,7 @@ class Engine:
         self.used_paths = set()
         self.pending = {}
         self.sequence = 0
+        self.verified_streams = None
 
     def private(self, value: str | Path, *, log=False) -> Path:
         path = Path(value)
@@ -172,8 +192,10 @@ class Engine:
             require(all(data[k] == previous[k] for k in ("id", "workspace_path", "copy_mode"))
                     and all(data["env"][k] == previous["env"][k] for k in ROOTS),
                     "Engine object changed identity")
-        old = [] if fresh else [{k: r[k] for k in RUN_FIELDS} for r in previous["runs"]]
-        records = history(data, old, argv)
+        old = [] if fresh else previous["runs"]
+        records = history(data, [{k: r[k] for k in RUN_FIELDS} for r in old], argv)
+        require(data["runs"][:len(old)] == old and (not records or data["run"] == data["runs"][-1]),
+                "Inconsistent run evidence")
         if argv is None:
             require(data["ok"], "Operation failed without a command")
             self.objects[name] = data
@@ -184,12 +206,16 @@ class Engine:
             src = self.private(run[f"{stream}_path"], log=True)
             require(src not in self.used_paths, "Reused log path")
             self.used_paths.add(src)
-            (self.logs / f"{self.sequence:03}.{stream}").write_bytes(src.read_bytes())
+            with self.open_log(stream, "xb") as copy:
+                raw = src.read_bytes()
+                require(copy.write(raw) == len(raw), "Short log copy")
         self.runs[run["run_id"]] = run
         self.objects[name] = data
         self.pending.pop(name, None)
 
     def call(self, operation, name, *, parent=None, argv=None, run_id=None, expected_exit=0):
+        if self.evidence is not None:
+            self.evidence.check()
         require(digest(Path(self.path)) == self.sha256, "Engine executable changed")
         require((operation == "replay") == (run_id is not None), "Expected a run ID only for replay")
         require(not expected_exit or operation in ("exec", "replay"), "Expected failure requires a command")
@@ -218,15 +244,22 @@ class Engine:
         if remaining <= 0:
             raise TimeoutError("Elapsed budget exhausted")
         self.sequence += 1
+        self.verified_streams = None
         if operation == "exec":
             self.pending[name] = argv
         raw = command([self.path, *options], self.directory, self.env, timeout=remaining)
         self.last_usage = {k: raw[k] for k in ("user_s", "system_s", "peak_rss_kib")}
-        with (self.directory / "operations.jsonl").open("a") as out:
-            out.write(json.dumps({"sequence": self.sequence, **raw}) + "\n")
+        line = json.dumps({"sequence": self.sequence, **raw}) + "\n"
+        if self.evidence is None:
+            with (self.directory / "operations.jsonl").open("a") as out:
+                out.write(line)
+        else:
+            self.evidence.operation(line.encode())
         if raw["timed_out"] and not raw["stdout"]:
             raise TimeoutError(f"{operation} exceeded the elapsed budget")
         data = envelope(raw["stdout"], operation, raw["exit"])
+        if data["ok"] and operation != "replay":
+            check_operation(data, raw["elapsed_ns"])
         require(data["name"] == name and isinstance(data["id"], str) and data["id"], "Wrong name or ID")
         if operation == "drop":
             require(data["ok"] and data["state"] == "dropped" and data["id"] == self.objects[name]["id"],
@@ -239,9 +272,21 @@ class Engine:
             self.validate_object(data, name, operation, parent, expected_argv)
             if expected_argv is not None and not recovery:
                 check_result(data, raw["exit"], expected_exit, replay_of)
+                if data["ok"] and operation in ("prepare", "exec"):
+                    streams = self.streams()
+                    check_run(data, streams)
+                    self.verified_streams = streams
         require(not raw["timed_out"], "Operation exceeded elapsed budget")
         return data
 
+    def open_log(self, stream, mode):
+        name = f"{self.sequence:03}.{stream}"
+        if self.evidence is not None:
+            return self.evidence.open_log(name, mode)
+        return (self.logs / name).open(mode)
+
     def streams(self) -> tuple[str, str]:
-        return tuple((self.logs / f"{self.sequence:03}.{key}").read_bytes().decode()
-                     for key in ("stdout", "stderr"))
+        if self.verified_streams is not None:
+            return self.verified_streams
+        with self.open_log("stdout", "rb") as out, self.open_log("stderr", "rb") as err:
+            return out.read().decode(), err.read().decode()

@@ -6,8 +6,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from engine import ROOTS
 from measure_tuner import (Benchmark, MIB, TUNER, admission_plan, check_limits, check_run, check_wave, collect,
                            digest, parse_args, scope_counters, verify)
+from prepare import commands, preparation_times
 from workload import MAIN, USAGE
 
 
@@ -142,6 +144,23 @@ class AdmissionTests(unittest.TestCase):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_original_steps_must_fit_the_command_and_have_exact_types(self):
+        env = {key: key for key in ROOTS}
+        base = dict(env=env, run=dict(duration_ns=6))
+        outputs = ['{"ok":true}', json.dumps(suite()), TUNER.original]
+        with patch("prepare.executable", return_value=sys.executable):
+            steps = [dict(phase=k, argv=a, env=env, exit=0, timed_out=False, elapsed_ns=2,
+                          stdout=text, stderr="") for (k, a), text in zip(commands().items(), outputs, strict=True)]
+
+            def times(change):
+                return preparation_times(base, "\n".join(map(json.dumps, [steps[0] | change, *steps[1:]])), "")
+
+            self.assertEqual(times({}), dict(build_ns=2, test_ns=2, probe_ns=2))
+            for change in (dict(elapsed_ns=3), dict(elapsed_ns=True), dict(elapsed_ns=0),
+                           dict(exit=False), dict(timed_out=0), dict(phase="probe")):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    times(change)
+
     def test_native_suite_checks_individual_observations(self):
         data = suite()
         choices = data["choices"]

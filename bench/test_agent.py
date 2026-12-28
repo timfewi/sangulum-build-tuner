@@ -1,6 +1,8 @@
 import contextlib
 import io
 import json
+import os
+import signal
 import stat
 import subprocess
 import sys
@@ -11,8 +13,11 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from advisor import Advisor, MAX_CALLS, MAX_CATALOG, MAX_REPLY, discover, parse_action, price_cap
+from check_replay import verdict
+from evidence import Evidence, write_once
 from report import public_result, publish
-from tune import main, search_and_confirm
+from tune import main, run_experiment, search_and_confirm
+from workload import digest
 
 
 URL = "http://sprite.internal/v1/gateway/openrouter/conn_example"
@@ -33,7 +38,7 @@ def catalog(*entries):
 
 def reply(action):
     message = {"role": "assistant", "content": json.dumps({"action": action})}
-    return {"choices": [{"finish_reason": "stop", "message": message}]}
+    return {"model": MODEL, "choices": [{"finish_reason": "stop", "message": message}]}
 
 
 class AgentTests(unittest.TestCase):
@@ -182,7 +187,7 @@ class AgentTests(unittest.TestCase):
         invalid = reply("stop")
         invalid["choices"][0]["message"]["content"] = PRIVATE
         usage = {"prompt_tokens": 25, "completion_tokens": 5, "cost": 0.000035}
-        invalid.update(id=PRIVATE, model=PRIVATE, usage=usage | {"debug": PRIVATE})
+        invalid.update(id=PRIVATE, usage=usage | {"debug": PRIVATE})
         self.response.read.return_value = json.dumps(invalid).encode()
         with self.assertRaisesRegex(ValueError, "Invalid connector JSON"):
             self.advisor.choose(["stop"], [], 1)
@@ -190,6 +195,26 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.report["actions"], [])
         self.assertEqual(self.report["model_calls"], 1)
         self.assertNotIn(PRIVATE, json.dumps(public_result(self.report)))
+
+    def test_wrong_or_missing_response_model_is_metered_before_rejection(self):
+        usage = {"prompt_tokens": 25, "completion_tokens": 5, "cost": 0.000035}
+        self.advisor = Advisor(MODEL, self.report, time.monotonic() + 80,
+                               prompt_cap=price_cap("1e-6"), completion_cap=price_cap("2e-6"))
+        for count, model in enumerate((PRIVATE, MODEL + ":free", None), 1):
+            data = reply("try_4") | {"usage": usage}
+            if model is None:
+                del data["model"]
+            else:
+                data["model"] = model
+            self.response.read.return_value = json.dumps(data).encode()
+            with self.subTest(model=model), self.assertRaisesRegex(ValueError, "response model"):
+                search_and_confirm(self.trial, self.advisor)
+            self.assertEqual(self.report["model_calls"], count)
+            self.assertEqual(self.report["model_usage"], [usage] * count)
+            self.assertGreater(self.report["model_ns"], 0)
+            self.assertEqual(self.report["actions"], [])
+            self.assertEqual(len(self.report["samples"]), count)
+            self.assertNotIn(PRIVATE, json.dumps(public_result(self.report)))
 
     def test_missing_and_invalid_usage_never_looks_like_zero(self):
         for data in ({}, {"prompt_tokens": 0, "completion_tokens": 0, "cost": 0},
@@ -333,3 +358,164 @@ class AgentTests(unittest.TestCase):
                 self.assertEqual("BLOOD_JOBS=2" in page, status == "confirmed")
                 self.assertEqual("No recommendation" in page, status == "incomplete")
                 self.assertIn("missed target", page)
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.addCleanup(os.umask, os.umask(0o077))
+        self.enterContext(patch("tune.inputs", return_value=dict(
+            revision="head", files_sha256={}, edited_sha256="edit", runner_sha256={})))
+        engine = self.enterContext(patch("tune.Engine")).return_value
+        engine.sha256 = digest(Path(sys.executable))
+        self.enterContext(patch("tune.Experiment.prepare"))
+
+        def trial(experiment, phase, jobs):
+            sample = dict(phase=phase, jobs=jobs, verified=True, build_ns=90 if jobs == 2 else 100, test_ns=10)
+            experiment.report["samples"].append(sample)
+            experiment.checkpoint()
+            return sample
+
+        self.enterContext(patch("tune.Experiment.trial", trial))
+
+    def invoke(self, output=None):
+        output = io.StringIO() if output is None else output
+        argv = ["tune", "--offline", "--json", "--engine", sys.executable, "--output", str(self.root)]
+        with patch.object(sys, "argv", argv), contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = main()
+        self.assertEqual(len(output.getvalue().splitlines()), 1)
+        return code, json.loads(output.getvalue())
+
+    def test_move_after_html_publication_preserves_all_replacements(self):
+        page = Evidence.page
+
+        def move(evidence, text):
+            page(evidence, text)
+            if "BLOOD_JOBS=2" in text:
+                self.original = evidence.path.rename(self.root / "moved")
+                self.target = self.root / "owner"
+                (self.target / "public").mkdir(parents=True)
+                for name in ("experiment.json", "experiment.pending", "public/index.html"):
+                    (self.target / name).write_text(PRIVATE)
+                evidence.path.symlink_to(self.target, target_is_directory=True)
+
+        with patch.object(Evidence, "page", move):
+            code, result = self.invoke()
+        self.assertEqual((code, result["status"]), (1, "incomplete"))
+        self.assertNotIn("recommended_jobs", result)
+        for name in ("experiment.json", "experiment.pending", "public/index.html"):
+            self.assertEqual((self.target / name).read_text(), PRIVATE)
+        self.assertIn("No recommendation", (self.original / "public/index.html").read_text())
+        self.assertEqual(json.loads((self.original / "experiment.json").read_text())["status"], "incomplete")
+
+    def test_replaced_ledger_is_not_overwritten_on_interruption(self):
+        save = Evidence.save
+
+        def replace(evidence, name, data):
+            save(evidence, name, data)
+            if name == "experiment.json" and data["status"] == "confirmed":
+                ledger = evidence.path / name
+                ledger.rename(evidence.path / "original")
+                ledger.write_text(PRIVATE)
+                signal.raise_signal(signal.SIGINT)
+
+        with patch.object(Evidence, "save", replace):
+            code, result = self.invoke()
+        run, = self.root.iterdir()
+        self.assertEqual((code, result["status"]), (1, "incomplete"))
+        self.assertEqual((run / "experiment.json").read_text(), PRIVATE)
+        self.assertEqual(json.loads((run / "original").read_text())["status"], "incomplete")
+        self.assertFalse((run / "public/index.html").exists())
+
+    def test_failed_flush_withdraws_both_tune_reports_without_reprinting(self):
+        class Output(io.StringIO):
+            def flush(self):
+                raise BrokenPipeError()
+
+        code, attempted = self.invoke(Output())
+        self.assertEqual((code, attempted["status"]), (1, "confirmed"))
+        run, = self.root.iterdir()
+        self.assertEqual(json.loads((run / "experiment.json").read_text())["status"], "incomplete")
+        self.assertIn("No recommendation", (run / "public/index.html").read_text())
+
+    def test_expired_delivery_clock_withdraws_tune_success_even_without_an_alarm(self):
+        class Output(io.StringIO):
+            def flush(self):
+                clock.monotonic.return_value = 12
+
+        with patch("evidence.time") as clock:
+            clock.monotonic.return_value = 10
+            code, attempted = self.invoke(Output())
+        self.assertEqual((code, attempted["status"]), (1, "confirmed"))
+        run, = self.root.iterdir()
+        self.assertEqual(json.loads((run / "experiment.json").read_text())["status"], "incomplete")
+        self.assertIn("No recommendation", (run / "public/index.html").read_text())
+
+    def test_short_cli_write_leaves_no_buffered_verdict_to_retry(self):
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output, \
+                patch.object(sys, "__stdout__", output), patch("os.write", return_value=2) as write:
+            with self.assertRaisesRegex(ValueError, "Short terminal write"):
+                write_once(output, "confirmed\n")
+            write.assert_called_once_with(output.fileno(), b"confirmed\n")
+            output.flush()
+            self.assertEqual(output.tell(), 0)
+
+    def failed_replay_output(self, output):
+        argv = ["check-replay", "--engine", sys.executable, "--output", str(self.root)]
+        evaluate = Mock(return_value=dict(status="passed", failed_run="example"))
+        with patch.object(sys, "argv", argv), contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(io.StringIO()):
+            result = run_experiment("replay", "Replay", evaluate, verdict=verdict)
+        self.assertIsNone(result)
+        run, = self.root.iterdir()
+        self.assertEqual(json.loads((run / "experiment.json").read_text())["status"], "incomplete")
+        self.assertFalse((run / "public").exists())
+        return output.getvalue()
+
+    def test_replay_handoff_write_failure_withdraws_passed_status(self):
+        class Output(io.StringIO):
+            def write(self, text):
+                length = super().write(text)
+                if text.startswith("Passed:"):
+                    raise BrokenPipeError()
+                return length
+
+        self.assertEqual(self.failed_replay_output(Output()).count("Passed:"), 1)
+
+    def test_replay_retention_output_timeout_prevents_passed_verdict(self):
+        test = self
+
+        class Output(io.StringIO):
+            def write(self, text):
+                length = super().write(text)
+                if text.startswith("Retained evidence:"):
+                    test.assertGreater(signal.getitimer(signal.ITIMER_REAL)[0], 0)
+                    signal.raise_signal(signal.SIGALRM)
+                return length
+
+        text = self.failed_replay_output(Output())
+        self.assertIn("Retained evidence:", text)
+        self.assertNotIn("Passed:", text)
+
+    def test_operation_ledger_replacement_stops_append(self):
+        with Evidence() as evidence:
+            run = evidence.create(self.root)
+            evidence.operation(b"first\n")
+            ledger = run / "operations.jsonl"
+            original = ledger.rename(run / "original")
+            ledger.write_text(PRIVATE)
+            with self.assertRaises(ValueError):
+                evidence.operation(b"second\n")
+            self.assertEqual(ledger.read_text(), PRIVATE)
+            self.assertEqual(original.read_bytes(), b"first\n")
+
+    def test_preexisting_public_symlink_is_never_followed(self):
+        owner = self.root / "owner"
+        owner.mkdir()
+        (self.root / "public").symlink_to(owner, target_is_directory=True)
+        with self.assertRaises(FileExistsError):
+            publish(self.root, dict(status="incomplete", samples=[], mode="offline", trial_limit=10,
+                                    elapsed_s=0, seconds=1, model_calls=0, model_limit=0, model_usage=[],
+                                    model_ns=0, discovery_ns=0))
+        self.assertEqual(list(owner.iterdir()), [])
