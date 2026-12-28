@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -73,6 +74,17 @@ def check_result(data, code, expected_exit, replay_of):
                 and code == replay_of["exit_code"], "Replay did not reproduce the requested run")
 
 
+def check_run(obj):
+    check_result(obj, 0, 0, None)
+    run = obj["run"]
+    require(0 < run["started_at_ns"] < run["finished_at_ns"] and 0 < run["duration_ns"] <= obj["duration_ns"]
+            and run["launch_failed"] is False and run["changes_error"] == run["evidence_error"] == "",
+            "Incomplete execution evidence")
+    if obj["operation"] == "exec":
+        require(run["input_id"] == run["run_id"] and all(re.fullmatch("[0-9a-f]{64}", run[key])
+                for key in ("workspace_sha256", "output_sha256")), "Missing execution input or output evidence")
+
+
 def history(data: dict, previous: list, argv: list[str] | None) -> list:
     runs = data["runs"]
     require(isinstance(runs, list) and len(runs) == len(previous) + int(argv is not None),
@@ -108,6 +120,7 @@ class Engine:
         self.directory = directory
         self.revision = revision
         self.deadline = deadline
+        self.cleanup_deadline = deadline
         self.home = directory / "engine"
         self.logs = directory / "logs"
         for folder in (self.home, self.logs, directory / "tmp", directory / "home"):
@@ -194,7 +207,8 @@ class Engine:
         options.append("--json")
         if argv is not None:
             options += ["--", *argv]
-        remaining = self.deadline - time.monotonic()
+        limit = self.cleanup_deadline if recovery or operation == "drop" else self.deadline
+        remaining = limit - time.monotonic()
         if recovery:
             remaining = min(remaining, 1)
         if operation == "drop":
@@ -207,6 +221,7 @@ class Engine:
         if operation == "exec":
             self.pending[name] = argv
         raw = command([self.path, *options], self.directory, self.env, timeout=remaining)
+        self.last_usage = {k: raw[k] for k in ("user_s", "system_s", "peak_rss_kib")}
         with (self.directory / "operations.jsonl").open("a") as out:
             out.write(json.dumps({"sequence": self.sequence, **raw}) + "\n")
         if raw["timed_out"] and not raw["stdout"]:

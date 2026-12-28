@@ -1,15 +1,15 @@
 namespace sanguis
 
-priv fn tune() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
+priv fn run(name: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
     let .Some(root) = std.sys.Env.var("DEVENV_ROOT") else {
-        std.sys.Stdio.eprintln("sanguis tune requires the project devenv shell")
+        std.sys.Stdio.eprintln("sanguis $name requires the project devenv shell or DEVENV_ROOT")
         return 2
     }
     let cmd = std.sys.command("python3")
     cmd.stdout = .Inherit
     cmd.stderr = .Inherit
     std.sys.arg(mut cmd, "-B")
-    std.sys.arg(mut cmd, "$root/bench/tune.py")
+    std.sys.arg(mut cmd, "$root/bench/${name}.py")
     let args = std.os.args()
     for i in 1..args.len() {
         std.sys.arg(mut cmd, args[i])
@@ -29,12 +29,18 @@ priv fn tune() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
     if std.sys.Env.arg(0) is .Some(arg) {
-        if arg == "tune" { return tune() }
+        if arg == "agent" || arg == "tune" { return run(arg) }
     }
     let root = cli.root("sanguis", "Sanguis Build Tuner")
     let versioned = cli.with_version(move root, "sanguis 0.1.0")
     let usage = cli.with_usage_lines(move versioned, ["sanguis [OPTIONS]"])
-    let spec = cli.with_after_help(move usage, "Run 'sanguis tune --help' for local build experiments.")
+    let lines: Vec<str> = [
+        "Self-build experiments:",
+        "  sanguis agent --sprite-model PROVIDER/MODEL   Choose trials with Pi",
+        "  sanguis agent --offline                       Run the deterministic control",
+        "  sanguis tune --help                           Compare worker counts",
+    ]
+    let spec = cli.with_after_help(move usage, std.text.join(lines, "\n"))
     try {
         let args = cli.match_env_bytes(move spec)?
         std.sys.Stdio.write_out(cli.help(args.spec, cli.ROOT_CMD, .Long))?

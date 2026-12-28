@@ -69,15 +69,15 @@ def price_cap(value):
     return amount
 
 
-def verify_model(catalog, model, caps):
+def verify_model(catalog, model, caps, required=("response_format", "max_tokens")):
     entries = catalog.get("data")
     require(isinstance(entries, list), "Missing model catalog")
     matches = [item for item in entries if isinstance(item, dict) and item.get("id") == model]
     require(len(matches) == 1, "Expected exactly one matching catalog model")
     entry = matches[0]
     params = entry.get("supported_parameters")
-    require(isinstance(params, list) and "response_format" in params and "max_tokens" in params,
-            "Model must support response_format and max_tokens")
+    require(isinstance(params, list) and all(key in params for key in required),
+            "Model must support " + ", ".join(required))
     provider = entry.get("top_provider")
     if isinstance(provider, dict) and provider.get("max_completion_tokens") is not None:
         limit = provider["max_completion_tokens"]
@@ -175,38 +175,28 @@ class Advisor:
         require(seconds > 0, "Elapsed budget exhausted")
         return seconds
 
-    def choose(self, allowed, measurements, trials_left):
+    def connect(self, required=("response_format", "max_tokens")):
         report = self.report
         require(report["model_calls"] < MAX_CALLS, "Model call budget exhausted")
         if self.gateway is None:
             start = time.monotonic_ns()
             try:
                 gateway = discover(self.remaining())
-                verify_model(request(gateway, self.remaining()), self.model, self.caps)
+                verify_model(request(gateway, self.remaining()), self.model, self.caps, required)
                 self.gateway = gateway
             finally:
                 report["discovery_ns"] = time.monotonic_ns() - start
-        state = {
-            "allowed": allowed, "trials_left": trials_left, "measurements": measurements,
-            "seconds_left": round(self.remaining(), 2), "calls_left": MAX_CALLS - report["model_calls"],
-        }
+
+    def complete(self, messages, **options):
+        report = self.report
+        require(self.gateway and report["model_calls"] < MAX_CALLS, "No verified route or call budget")
         payload = {
+            **options, "messages": messages,
             "model": self.model, "max_tokens": MAX_TOKENS, "stream": False,
-            "response_format": {"type": "json_object"},
             "provider": {
                 "allow_fallbacks": False, "require_parameters": True,
                 "max_price": {"request": 0, **{k: float(v * 1_000_000) for k, v in self.caps.items()}},
             },
-            "messages": [
-                {"role": "system", "content": (
-                    'Select exactly one allowed action. Return only {"action":"VALUE"}. '
-                    "Reduce repeatable incremental release build time without increasing build plus test time. "
-                    "All samples verified. Null workers means default. try_N tests N workers against default. "
-                    "Prefer testing both alternatives. confirm checks the best measured build ratio in three "
-                    "fresh pairs, requiring a 5% build improvement in each. stop keeps the default."
-                )},
-                {"role": "user", "content": json.dumps(state)},
-            ],
         }
         timeout = self.remaining()
         report["model_calls"] += 1
@@ -216,9 +206,28 @@ class Advisor:
         try:
             reply = request(self.gateway, timeout, payload=payload, usage=usage)
             check_usage(usage, self.caps)
-            action = parse_action(reply, allowed)
             self.remaining()
+            return reply, usage
         finally:
             report["model_ns"] += time.monotonic_ns() - start
-        report["actions"].append(action)
+
+    def choose(self, allowed, measurements, trials_left):
+        self.connect()
+        state = {
+            "allowed": allowed, "trials_left": trials_left, "measurements": measurements,
+            "seconds_left": round(self.remaining(), 2), "calls_left": MAX_CALLS - self.report["model_calls"],
+        }
+        messages = [
+            {"role": "system", "content": (
+                'Select exactly one allowed action. Return only {"action":"VALUE"}. '
+                "Reduce repeatable incremental release build time without increasing build plus test time. "
+                "All samples verified. Null workers means default. try_N tests N workers against default. "
+                "Prefer testing both alternatives. confirm checks the best measured build ratio in three "
+                "fresh pairs, requiring a 5% build improvement in each. stop keeps the default."
+            )},
+            {"role": "user", "content": json.dumps(state)},
+        ]
+        reply, _ = self.complete(messages, response_format={"type": "json_object"})
+        action = parse_action(reply, allowed)
+        self.report["actions"].append(action)
         return action

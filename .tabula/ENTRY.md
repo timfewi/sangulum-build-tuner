@@ -14,19 +14,27 @@ to environment, standard I/O and process execution. Keep its toolchain pin in sy
 
 [Main](../src/main.blood) uses Blood's `cli` parser. No arguments or `--help`
 show usage; `--version` prints the application version. Keep it aligned with
-the manifest. `tune` runs the project Python runner via literal argv from
+the manifest. `agent` and `tune` run Python via literal argv from
 `DEVENV_ROOT` (the tuner checkout, also set explicitly without Nix) and
-propagates its exit status. [CLI tests](../src/main_tests.blood)
+propagate its exit status. [CLI tests](../src/main_tests.blood)
 exercise `main` with in-memory arguments and captured output.
 
 The [Linux builder](../bench/build_linux.py), tuning and optional shared
-builds use the same [engine pin](../bench/engine.py). See
-[engine integration](engine.md) for source verification, replay and the
-separate M3 benchmark. Tuning and the release benchmark use directory
-forks. [TinyCC backend traces](engine.md#tinycc-backend-traces) require an
-explicit engine digest and backend. Only that driver offers Firecracker
-and experimental direct KVM. [Setup](../README.md#build-from-clean-clones)
-covers the portable toolchain and exports.
+builds share the [engine pin](../bench/engine.py). See [setup](../README.md#build-from-clean-clones)
+and [engine integration](engine.md) for verification, replay and benchmarks.
+Only [TinyCC traces](engine.md#tinycc-backend-traces) offer VM backends.
+
+## Self-build agent
+
+The [agent](../bench/agent.py) requires an explicit mode. Both share
+[clean HEAD admission and CLI metrics](../bench/self_build.py), the
+[experiment and confirmation rule](../bench/tune.py), ten trials and
+75 seconds including evidence. Fresh forks an unbuilt import with empty
+roots. Offline tries 2 then 4. Model mode uses the [Pi host](../bench/pi_host.py)
+and [sequential SDK adapter](../bench/pi_agent.mjs). Verify each projected
+turn and terminal exit; only the host measures and decides. Trial verification
+and pair outcomes are distinct. Failure codes stay private. See
+[setup](../README.md#run-the-agent) and [mock tests](../bench/test_agent_cli.py).
 
 ## Engine comparison
 
@@ -60,7 +68,7 @@ has no exit code or replay record. A supervised exit 137 is a completed
 command failure. Wait for leases to clear before inspecting a busy name
 or collecting abandoned work.
 
-Ten serial trials, 80 seconds. Controller alarm and engine deadlines include
+`tune`: ten serial trials, 80 seconds. Controller alarm and engine deadlines include
 recovery inspection (up to 1s) and drop (3s). A timeout may leave a branch.
 Setup, fork, build, test, probe and cleanup have separate timings. Engine
 reported command times drive the comparison. `fork_allocated_bytes` and
@@ -74,24 +82,16 @@ but not shared extents. Later replays change that total.
 
 ## Optional guidance and report
 
-Only `--sprite-model` enables the [advisor](../bench/advisor.py) during tuning.
-The [status check](../README.md#run-on-one-sprite) reuses `discover` to
-validate the OpenRouter connection and internal gateway without printing them.
-Ignore snippets. GET `/v1/models` once: unique exact ID, JSON and token
-support, decimal token prices within both caps (default zero). POST only
-`/v1/chat/completions`, enforcing per-million routing caps and JSON output.
-No auth header, tools, fallback, redirects or retries. Discovery including
-catalog and three attempts of 64 tokens each share the deadline. Errors
-end as incomplete.
-
-The [scheduler](../bench/tune.py) shares verified timings, workers, budgets
-and allowed actions after the first default and each search pair. Try each
-option at most once, stop with defaults, or confirm after at least one pair.
-Only local code selects commands, finalist and winner.
+Only `--sprite-model` enables the [advisor](../bench/advisor.py).
+[Discovery](../README.md#run-on-one-sprite), exact catalog match, price
+checks (both caps default zero) and at most three 64-token attempts share
+the deadline. No retries, redirects or fallback. Capture usage before
+validating decisions. `agent` requires native tools and measured feedback;
+the [tune scheduler](../bench/tune.py) accepts only JSON actions after the
+first default and each pair. Only local code chooses commands and winners.
 
 The [report](../bench/report.py) limits `--json` and `public/index.html`
-to local results and numeric usage. Capture token counts and cost before
-action validation. Null means unknown; preserve zero. IDs stay out of public
+to local results and numeric usage. Null means unknown; preserve zero. IDs stay out of public
 output. Serve only [that directory](../README.md#run-on-one-sprite).
 [Tests](../bench/test_agent.py) simulate discovery, catalog, pricing,
 feedback, failure accounting and redaction.

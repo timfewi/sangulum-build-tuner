@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import json
 import os
+import shutil
 import signal
 import sys
 import tempfile
@@ -12,8 +13,8 @@ from pathlib import Path
 
 from advisor import Advisor, MAX_CALLS, MODEL, price_cap
 from baseline import allocated, engine_path, executable, inputs
-from engine import ENGINE_REVISION, Engine, ROOTS, object_bytes, require
-from prepare import PACKAGE_DIR, PROGRAM, commands
+from engine import ENGINE_REVISION, Engine, ROOTS, object_bytes, object_roots, require
+from prepare import PACKAGE_DIR, PROGRAM, commands, decode, verify
 from report import public_result, publish
 from workload import MAIN, ROOT, WORKLOADS, digest
 
@@ -45,6 +46,16 @@ def meets_target(control, candidate):
     build = candidate["build_ns"] * 100 <= control["build_ns"] * 95
     cycle = candidate["build_ns"] + candidate["test_ns"] <= control["build_ns"] + control["test_ns"]
     return build and cycle
+
+
+def confirm(checked, finalist):
+    results = []
+    for index in range(ROUNDS):
+        order = (None, finalist) if index % 2 else (finalist, None)
+        pair = {strategy: checked(f"confirm-{index + 1}", strategy) for strategy in order}
+        pair[finalist]["meets_target"] = meets_target(pair[None], pair[finalist])
+        results.append(pair[finalist]["meets_target"])
+    return all(results)
 
 
 def search_and_confirm(trial, advisor=None):
@@ -79,13 +90,7 @@ def search_and_confirm(trial, advisor=None):
         candidate["meets_target"] = meets_target(control, candidate)
         ratios[jobs] = candidate["build_ns"] / control["build_ns"]
     finalist = min(ratios, key=ratios.get)
-    results = []
-    for index in range(ROUNDS):
-        order = (None, finalist) if index % 2 else (finalist, None)
-        pair = {jobs: checked(f"confirm-{index + 1}", jobs) for jobs in order}
-        pair[finalist]["meets_target"] = meets_target(pair[None], pair[finalist])
-        results.append(pair[finalist]["meets_target"])
-    confirmed = all(results)
+    confirmed = confirm(checked, finalist)
     return {
         "status": "confirmed" if confirmed else "inconclusive",
         "finalist_jobs": finalist,
@@ -109,8 +114,8 @@ def binary_of(obj):
     return binary
 
 
-def trial_commands(jobs):
-    require(jobs is None or jobs in ALTERNATIVES, "Unexpected worker count")
+def trial_commands(jobs=None):
+    require(jobs is None or (type(jobs) is int and jobs in ALTERNATIVES), "Unexpected worker count")
     prefix = [executable("env"), "-C", PACKAGE_DIR]
     steps = commands()
     if jobs is not None:
@@ -120,15 +125,14 @@ def trial_commands(jobs):
 
 def verify_original(engine, base):
     stdout, stderr = engine.streams()
-    steps = [json.loads(line) for line in stdout.splitlines()]
+    steps = [decode(line) for line in stdout.splitlines()]
     require(not stderr and [s["phase"] for s in steps] == ["build", "test", "probe"]
             and all(s["exit"] == 0 and not s["timed_out"] for s in steps), "Incomplete preparation")
     require(all(step["env"][key] == base["env"][key] for step in steps for key in ROOTS),
             "Setup did not use the reported private roots")
-    build, test, probe = steps
-    require(json.loads(build["stdout"])["ok"] is True, "Original build failed")
-    WORKLOAD.verify_tests(test["stdout"])
-    WORKLOAD.verify_output(probe["stdout"], probe["stderr"], False)
+    for step, (phase, argv) in zip(steps, commands().items(), strict=True):
+        require(step["argv"] == argv, "Wrong setup command")
+        verify(phase, step["stdout"], step["stderr"])
     return {
         "base_id": base["id"], "duration_ns": base["duration_ns"],
         "run_id": base["run"]["run_id"], "binary_sha256": digest(binary_of(base)),
@@ -142,6 +146,7 @@ class Experiment:
         self.report = report
         self.original = info["files_sha256"]
         self.edited = self.original | {MAIN: info["edited_sha256"]}
+        self.unbuilt = None
 
     def prepare(self):
         setup = [sys.executable, "-B", str(ROOT / "bench/prepare.py"), str(self.engine.directory / "input")]
@@ -163,40 +168,49 @@ class Experiment:
         return self.engine.streams()
 
     def measure(self, sample, branch):
+        if sample.get("fresh"):
+            require(all(not any(root.iterdir()) for root in object_roots(branch)[1:]), "Nonempty fresh roots")
+            shutil.copytree(self.engine.directory / "input", Path(branch["workspace_path"]) / PACKAGE_DIR)
         source = source_of(branch, self.original)
         base_source = source_of(self.base, self.original)
-        binary = binary_of(branch)
         original_hash = self.report["setup"]["binary_sha256"]
-        require(digest(binary) == original_hash and not binary.samefile(binary_of(self.base)),
-                "Fork did not inherit an independent original binary")
-        require(not (source / MAIN).samefile(base_source / MAIN), "Shared mutable source")
+        if sample.get("fresh"):
+            require(not os.path.lexists(source / PROGRAM), "Unexpected fresh output")
+        else:
+            binary = binary_of(branch)
+            require(digest(binary) == original_hash and not binary.samefile(binary_of(self.base)),
+                    "Fork did not inherit an independent original binary")
+        require((source / MAIN).stat().st_nlink == 1 and not (source / MAIN).samefile(base_source / MAIN),
+                "Shared mutable source")
         start = time.monotonic_ns()
         WORKLOAD.edit(source)
         sample["edit_ns"] = time.monotonic_ns() - start
         source_of(branch, self.edited)
         steps = trial_commands(sample["jobs"])
-        build, _ = self.run_step(sample, "build", steps["build"])
-        require(json.loads(build)["ok"] is True, "Edited build failed")
+        verify("build", *self.run_step(sample, "build", steps["build"]))
         sample["binary_sha256"] = digest(binary_of(branch))
         require(sample["binary_sha256"] != original_hash, "Stale original binary")
-        test, _ = self.run_step(sample, "test", steps["test"])
-        WORKLOAD.verify_tests(test)
-        streams = self.run_step(sample, "probe", steps["probe"])
-        WORKLOAD.verify_output(*streams, edited=True)
+        verify("test", *self.run_step(sample, "test", steps["test"]))
+        verify("probe", *self.run_step(sample, "probe", steps["probe"]), edited=WORKLOAD)
         require(digest(binary_of(branch)) == sample["binary_sha256"], "Output changed after build")
         self.engine.call("inspect", sample["branch"])
         source_of(branch, self.edited)
         source_of(self.base, self.original)
         require(digest(binary_of(self.base)) == original_hash, "Prepared output mutated")
 
-    def trial(self, phase, jobs):
+    def trial(self, phase, jobs, *, fresh=False, progress=True):
         samples = self.report["samples"]
         require(len(samples) < MAX_TRIALS, "Trial budget exhausted")
         name = f"trial-{len(samples) + 1:02}"
         sample = {"phase": phase, "branch": name, "jobs": jobs, "verified": False}
+        if fresh:
+            require(jobs is None, "Fresh trials use default workers")
+            sample["fresh"] = True
         samples.append(sample)
         self.checkpoint()
-        branch = self.engine.call("fork", name, parent=self.base)
+        if fresh and self.unbuilt is None:
+            self.unbuilt = self.engine.call("prepare", "unbuilt")
+        branch = self.engine.call("fork", name, parent=self.unbuilt if fresh else self.base)
         sample.update(id=branch["id"], fork_ns=branch["duration_ns"], copy_mode=branch["copy_mode"])
         try:
             sample["fork_allocated_bytes"] = object_bytes(branch)
@@ -205,16 +219,18 @@ class Experiment:
             sample["growth_bytes"] = sample["allocated_bytes"] - sample["fork_allocated_bytes"]
         finally:
             start = time.monotonic_ns()
-            if time.monotonic() < self.engine.deadline:
+            if time.monotonic() < self.engine.cleanup_deadline:
                 if name in self.engine.pending:
                     self.engine.call("inspect", name)
                 self.engine.call("drop", name)
+                require(not any(os.path.lexists(path) for path in object_roots(branch)), "Dropped roots remain")
                 sample["cleanup_ns"] = time.monotonic_ns() - start
         require("cleanup_ns" in sample, "Elapsed budget exhausted")
         sample["verified"] = True
         self.checkpoint()
-        print(f"{phase} jobs={jobs or 'default'}: build {sample['build_ns']/1e9:.3f}s, "
-              f"tests {sample['test_ns']/1e9:.3f}s", flush=True)
+        if progress:
+            print(f"{phase} jobs={jobs or 'default'}: build {sample['build_ns']/1e9:.3f}s, "
+                  f"tests {sample['test_ns']/1e9:.3f}s", flush=True)
         return sample
 
 

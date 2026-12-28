@@ -16,10 +16,10 @@ from pathlib import Path
 
 from baseline import allocated, command, engine_path, executable
 from check_replay import check_dropped, unchanged_state
-from engine import Engine, ROOTS, check_result, envelope, integer, invalid_number, object_roots, require, unique_fields
+from engine import Engine, ROOTS, check_run, envelope, integer, object_roots, require
 from measure_tiny import COUNTS, SHA, capabilities, digest, peak_overlap
 from metrics import scope_snapshot
-from prepare import PROGRAM, commands
+from prepare import PROGRAM, commands, decode, verify
 from tune import save
 from workload import MAIN, USAGE, WORKLOADS
 
@@ -94,30 +94,9 @@ def check_limits(data, policy, disk_mib, *, clearing=False, full=True):
             "Inconsistent or insufficient available_width")
 
 
-def decode(text):
-    return json.loads(text, object_pairs_hook=unique_fields, parse_constant=invalid_number)
-
-
 def scope_counters():
     """Keep the release benchmark's original required fields and optional reclaim count."""
     return scope_snapshot(partial=False)[1]
-
-
-def verify(phase, stdout, stderr, edited=None):
-    if phase == "build":
-        require(decode(stdout)["ok"] is True, "Release build failed")
-    elif phase == "test":
-        data = decode(stdout)
-        TUNER.verify_tests(stdout)
-        require(data["requested_engine"] == "release" and all(integer(data[k]) for k in (
-            "exit_code", "picked", "executed", "passed", "failed", "skipped", "refused", "cached", "omitted"
-        )) and all(
-            c["cached"] is False and c["engine"] == c["observation"]["engine"] == "release"
-            and c["observation"]["stop"] == "Complete" and integer(c["observation"]["ran"])
-            and c["observation"]["ran"] == 1
-            for c in data["choices"]), "Expected uncached native executions")
-    else:
-        (edited or TUNER).verify_output(stdout, stderr, edited=edited is not None)
 
 
 def product(folder):
@@ -125,17 +104,6 @@ def product(folder):
     require(path.is_file() and path.resolve() == path and path.stat().st_nlink == 1 and os.access(path, os.X_OK),
             "Expected an independent release executable")
     return digest(path)
-
-
-def check_run(obj):
-    check_result(obj, 0, 0, None)
-    run = obj["run"]
-    require(0 < run["started_at_ns"] < run["finished_at_ns"] and 0 < run["duration_ns"] <= obj["duration_ns"]
-            and run["launch_failed"] is False and run["changes_error"] == run["evidence_error"] == "",
-            "Incomplete execution evidence")
-    if obj["operation"] == "exec":
-        require(run["input_id"] == run["run_id"] and SHA.fullmatch(run["workspace_sha256"])
-                and SHA.fullmatch(run["output_sha256"]), "Missing execution input or output evidence")
 
 
 def collect(call, label, expected, *options):

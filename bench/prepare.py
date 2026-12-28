@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from baseline import command, executable
-from engine import ROOTS
+from engine import ROOTS, integer, invalid_number, require, unique_fields
 from workload import BUILD, TEST, WORKLOADS
 
 
@@ -22,6 +22,29 @@ def commands():
         "test": [blood, *TEST],
         "probe": [PROGRAM, *WORKLOADS["tuner"].arguments],
     }
+
+
+def decode(text):
+    return json.loads(text, object_pairs_hook=unique_fields, parse_constant=invalid_number)
+
+
+def verify(phase, stdout, stderr, edited=None):
+    tuner = WORKLOADS["tuner"]
+    if phase == "build":
+        require(decode(stdout)["ok"] is True, "Release build failed")
+    elif phase == "test":
+        data = decode(stdout)
+        tuner.verify_tests(stdout)
+        require(data["requested_engine"] == "release" and all(integer(data[k]) for k in (
+            "exit_code", "picked", "executed", "passed", "failed", "skipped", "refused", "cached", "omitted"
+        )) and all(
+            c["cached"] is False and c["engine"] == c["observation"]["engine"] == "release"
+            and c["observation"]["stop"] == "Complete" and integer(c["observation"]["ran"])
+            and c["observation"]["ran"] == 1
+            for c in data["choices"]), "Expected uncached native executions")
+    else:
+        require(phase == "probe", "Unexpected verification phase")
+        (edited or tuner).verify_output(stdout, stderr, edited=edited is not None)
 
 
 def main():

@@ -17,6 +17,8 @@ test "help describes the available flags" {
         assert help.contains("Usage: sanguis [OPTIONS]")
         assert help.contains("--help")
         assert help.contains("--version")
+        assert help.contains("sanguis agent --sprite-model PROVIDER/MODEL")
+        assert help.contains("sanguis agent --offline")
         assert help.contains("sanguis tune")
         assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
     }
@@ -38,7 +40,12 @@ test "unknown flags report a usage error on stderr" {
     }
 }
 
-test "tune requires the project shell" {
+test "agent and tune require the project shell" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        std.sys.Env.Test.push_arg("agent")
+        assert main() == 2
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("sanguis agent requires")
+    }
     provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test } {
         std.sys.Env.Test.push_arg("tune")
         assert main() == 2

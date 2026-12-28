@@ -1,11 +1,22 @@
 # Sanguis Build Tuner
 
-A personal agent that tunes its own Blood build on one Linux machine. It
-tries worker counts on fresh directory forks and recommends a change only
-when three new comparisons agree. It never writes settings to your project.
+Let a model choose how to rebuild this Blood project on one Linux machine.
+The agent measures each choice on a private fork, returns the verified
+result to the model, then asks what to try next. Only local checks can
+recommend a change. The agent never writes project settings.
+
+```sh
+sanguis agent --sprite-model PROVIDER/MODEL
+sanguis agent --offline
+```
+
+Choose **one** mode after [building](#build-from-clean-clones).
+[Model-led runs](#run-the-agent) need an explicitly configured connector
+and external Pi SDK. The offline control runs the same self-build without
+Node, Pi or network access. Neither mode runs at startup.
 
 Supported engine: [073342bbb8790d8dc8f3ffc0f2406c4634e7b17a](https://github.com/timfewi/sanguis-engine/tree/073342bbb8790d8dc8f3ffc0f2406c4634e7b17a).
-After [setup](#build-from-clean-clones), run:
+The existing worker comparison and its read-only report are also available:
 
 ```sh
 "$TUNER" tune --offline --output "$RESULTS"
@@ -76,6 +87,91 @@ outside devenv. Keep the checkout, binaries and exports together. An
 independently supplied engine path is checked for stability by hash; the
 CLI does not attest its source.
 
+## Run the agent
+
+Use the Linux setup above and a clean clone of this published project.
+`"$TUNER"` is the built `sanguis` executable. Keep results and dependencies
+outside the checkout. The command accepts only the `incremental` objective.
+
+```sh
+"$TUNER" agent --offline --output "$RESULTS" --json
+```
+
+For model-led search, provide a trusted Node (22.19+; tested on 24) and
+a separately provisioned, locked `node_modules` containing
+`@earendil-works/pi-agent-core` and `@earendil-works/pi-ai`, both **0.99.2**.
+Verify that installation and its dependencies before use. Keep it private,
+read-only and free of links outside the tree. The host checks both SDK
+entry points and stages the checked adapter next to a temporary link to
+that tree. The Node child has an empty environment and read permissions
+only for those inputs. Node permissions do not isolate network access.
+Nothing is installed or downloaded by the agent.
+
+Set `MODEL` to the exact connected OpenRouter catalog ID and `PI_MODULES`
+to the absolute directory above. Alternatively export `SANGUIS_PI_MODULES`
+and omit `--pi-modules`.
+
+```sh
+"$TUNER" agent --sprite-model "${MODEL:?choose a model}" \
+  --pi-modules "${PI_MODULES:?set the absolute node_modules directory}" \
+  --output "$RESULTS" --json
+```
+
+Discovery and catalog checks precede measurement. The model must support
+native tools, required tool choice and `max_tokens`. Both per-token caps
+default to zero. To override them supply both `--max-prompt-usd-per-token`
+and `--max-completion-usd-per-token`. Requests use one model, required
+parameters and reasoning effort `none`. There are no retries or fallback.
+Only one allowed, argument-free tool call is accepted per turn. The model
+receives a fixed legend, available tools, numeric estimates, remaining
+budgets and verified measurements. It cannot supply commands, files,
+source, a provider, a verdict or instructions for another turn.
+
+1. Verify the committed inputs against `HEAD`, build and check the original,
+   then measure a prepared default control on a new fork.
+2. Try **2** or **4** build workers on a prepared fork, or default workers
+   on a fork of a separate, unbuilt import with empty private roots. Each
+   trial makes the same title edit, runs the frozen release build, all
+   uncached native release tests and the exact help probe. A stale binary
+   invalidates the run.
+3. After seeing the result, the model can stop, request confirmation or
+   try one different strategy with a new control. After two candidates
+   it must stop or confirm. Offline always tries 2, then 4, then confirms.
+4. On confirmation, the lowest measured candidate/control build ratio
+   advances. Three new pairs alternate order. **Every pair** must cut build
+   time by at least 5% without increasing build plus test time. The host
+   uses original nanoseconds, not rounded model feedback.
+
+Limits: three model attempts of at most 64 completion tokens each, ten
+trials and 75 seconds total (`--seconds 1` through `75`). Setup, inference,
+failed attempts, checks, drops and evidence writing share the clock. A
+small reserve is held for cleanup and recording. Stopping or missing the
+target keeps defaults. Missing dependencies, access, usage, invalid
+responses, timeouts or failed checks give `incomplete`, a nonzero exit
+and no recommendation.
+
+Human output and `--json` show trials and decisions in order, elapsed time,
+remaining budgets and reported cost (`null` if unknown). `verified` covers
+the build, tests and probe. A verified candidate can miss `meets_target`
+without counting as a failed attempt. `experiment.json` records a local
+failure code on incomplete runs, never the model reply.
+`machine` estimates CPU slots, RAM and free disk
+in MiB. Per-trial CPU and peak RSS are summed CPU time and maximum RSS
+from the three waited engine CLI commands. Disk counts allocated workspace
+and private root blocks before drop; shared extents may count repeatedly.
+These are observations, not enforced resource limits. Only `result.json`
+is redacted. Keep the printed evidence directory private: it includes
+inputs, logs, bases and replay data. Interrupted work can remain there.
+
+To reproduce the scripted regression, strategy switch and rejection cases
+locally, run the following from the tuner root. The gateway and build
+results are synthetic. Set `SANGUIS_TEST_PI_MODULES` to the external
+modules directory to include the real Pi transport test.
+
+```sh
+python3 -B -m unittest discover -s bench -p test_agent_cli.py -v
+```
+
 ## Tune the local build
 
 For development with a sibling `sanguis-engine` checkout built at the pin
@@ -138,7 +234,7 @@ fly sprites console -o my-org -s build-tuner
 
 Inside that console, check the Linux prerequisites and follow
 [Build from clean clones](#build-from-clean-clones) through the offline run.
-Offline is the default even when a connector exists. To opt in, grant this
+For `tune`, offline is the default even when a connector exists. To opt in, grant this
 Sprite access to OpenRouter under **Connectors** in the organization
 dashboard. Confirm the account there. To check the provider and connection
 without printing connector metadata or sending a model request, use the
