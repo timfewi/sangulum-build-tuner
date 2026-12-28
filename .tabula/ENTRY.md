@@ -19,9 +19,11 @@ the manifest. `tune` runs the project Python runner via literal argv from
 propagates its exit status. [CLI tests](../src/main_tests.blood)
 exercise `main` with in-memory arguments and captured output.
 
-The [Linux builder](../bench/build_linux.py) archives the [pinned engine](../bench/engine.py)
-commit and builds it and the current tuner with separate compiler state.
-See [clean-clone setup](../README.md#build-from-clean-clones) for toolchain and exports.
+The [Linux builder](../bench/build_linux.py), tuning and optional shared
+builds use the same [engine pin](../bench/engine.py). See
+[engine integration](engine.md) for source verification, replay and the
+separate M3 benchmark. [Setup](../README.md#build-from-clean-clones) covers
+the portable toolchain and exports.
 
 ## Engine comparison
 
@@ -62,8 +64,9 @@ but not shared extents. Later replays change that total.
 
 ## Optional guidance and report
 
-Only `--sprite-model` enables the [advisor](../bench/advisor.py). Require
-connected `sprite-env connectors find openrouter` and the internal gateway.
+Only `--sprite-model` enables the [advisor](../bench/advisor.py) during tuning.
+The [status check](../README.md#run-on-one-sprite) reuses `discover` to
+validate the OpenRouter connection and internal gateway without printing them.
 Ignore snippets. GET `/v1/models` once: unique exact ID, JSON and token
 support, decimal token prices within both caps (default zero). POST only
 `/v1/chat/completions`, enforcing per-million routing caps and JSON output.
@@ -82,25 +85,6 @@ action validation. Null means unknown; preserve zero. IDs stay out of public
 output. Serve only [that directory](../README.md#run-on-one-sprite).
 [Tests](../bench/test_agent.py) simulate discovery, catalog, pricing,
 feedback, failure accounting and redaction.
-
-## M2 replay
-
-The [integration check](../bench/check_replay.py) deliberately introduces a
-syntax error. After dropping the branch it requests replay by run ID, checks
-the failed exit, diagnostics, lineage, argv and pre-command package-cache
-marker, then repairs and exercises the new branch. It compares child roots
-with reported paths, checks the live source branch for writes during build
-replay and verifies probe replay after drop. M1 tuning needs no replay call.
-The dedicated failure and rebuild commands use Blood's compact diagnostics;
-variable `peak_rss_bytes` in measurement JSON would change the log hash.
-The engine always receives `--json`. Any changed replay outcome fails.
-
-Each invocation creates a separate home. The [terminal handoff](../README.md#hand-off-a-failed-build)
-uses that same home and the original failed run ID after the controller exits.
-Only the new workspace from `inspect` is repaired. M2 keeps pre-exec inputs after drop;
-only explicit collection ends replay. Review `list` and `gc --dry-run` in
-that home before `gc --collect`. Named bases require `--expire`; see the
-[retention procedure](../README.md#preview-and-clean-expired-data). No automatic GC.
 
 ## Local measurements
 
@@ -143,7 +127,7 @@ Each run is one observation per selected case, not a speed estimate.
 - [Doctor](../.project-doctor.py): setup and prerequisite checks.
 - [Pre-commit](../.husky/pre-commit) runs the fast [checks](../.project-checks.json).
 - [Formatter](../.project-format.py): Blood whitespace follows [EditorConfig](../.editorconfig); [Biome](../biome.json) handles supported formats.
-- [Recipes](../Justfile): `start` runs from source, `test` passes Blood selectors through, `build` writes `build/sanguis`, and `check-replay` runs the opt-in M2 check.
+- [Recipes](../Justfile): `start` runs from source, `test` passes Blood selectors through, `build` writes `build/sanguis`, and `check-replay` exercises replay.
 - [Checks](../.project-checks.json): fast includes Blood check, lint and tests; `just verify` also builds and evaluates both [flake](../flake.nix) formatter targets.
 
 ## Local table

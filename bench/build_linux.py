@@ -23,7 +23,9 @@ def build(source, target, scratch):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--engine-revision", action="version", version=ENGINE_REVISION,
+                        help="print the supported engine commit and exit")
     parser.add_argument("engine_checkout", type=Path)
     parser.add_argument("destination", type=Path, help="new directory outside both repositories")
     args = parser.parse_args()
@@ -41,8 +43,13 @@ def main():
         source.mkdir()
         subprocess.run(["git", "--no-replace-objects", "-C", engine, "archive", "--format=tar",
                         "-o", archive, ENGINE_REVISION], check=True)
+        with archive.open("rb") as stream:
+            revision = subprocess.check_output(["git", "get-tar-commit-id"], stdin=stream, text=True).strip()
+        if revision != ENGINE_REVISION:
+            raise SystemExit("Engine archive does not match the supported revision")
         subprocess.run(["tar", "-xf", archive, "-C", source], check=True)
-        print(f"Engine source: {ENGINE_REVISION}", flush=True)
+        print(f"Engine source: {revision}", flush=True)
+        print(f"Engine archive SHA-256: {digest(archive)}", flush=True)
         destination.mkdir()
         build(source, destination / "engine", scratch)
         build(ROOT, destination / "tuner", scratch)

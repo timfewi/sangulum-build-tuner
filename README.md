@@ -4,7 +4,7 @@ A personal agent that tunes its own Blood build on one Linux machine. It
 tries worker counts on fresh directory forks and recommends a change only
 when three new comparisons agree. It never writes settings to your project.
 
-Engine source: [902d64a2c3ad5a7c124385efe86c2b3034b7ee2d](https://github.com/timfewi/sanguis-engine/tree/902d64a2c3ad5a7c124385efe86c2b3034b7ee2d).
+Supported engine (M3): [8902c49533b8faa894a311d3dc7e90c2dd3a06f5](https://github.com/timfewi/sanguis-engine/tree/8902c49533b8faa894a311d3dc7e90c2dd3a06f5).
 After [setup](#build-from-clean-clones), run:
 
 ```sh
@@ -62,9 +62,11 @@ export SANGUIS_ENGINE="$RESULTS/bin/engine" TUNER="$RESULTS/bin/tuner"
 "$TUNER" tune --offline --output "$RESULTS"
 ```
 
-The [builder](bench/build_linux.py) extracts the exact engine commit with
-`git archive`, ignoring its checkout and HEAD. It builds both release binaries
-offline with `--frozen` and prints their SHA-256 digests. The tuner uses
+`python3 -B bench/build_linux.py --engine-revision` prints the [shared pin](bench/engine.py).
+The [builder](bench/build_linux.py) uses `git archive` at that commit,
+ignoring the engine working tree and HEAD. It checks the archive's embedded
+commit ID before extraction, builds both release binaries offline with
+`--frozen` and prints SHA-256 digests for the archive and binaries. The tuner uses
 `DEVENV_ROOT` to locate its Python runner even outside devenv. Keep the
 checkout, binaries and exports together. An independently supplied engine
 path is checked for stability by hash; the CLI does not attest its source.
@@ -80,7 +82,7 @@ devenv shell -- just start tune --engine "$PWD/../sanguis-engine/build/sanguis"
 
 `sanguis tune` takes an absolute engine executable via `--engine` or
 `SANGUIS_ENGINE`. Both projects normally build `sanguis`. The tuner runs the local
-[engine CLI v1](https://github.com/timfewi/sanguis-engine/blob/902d64a2c3ad5a7c124385efe86c2b3034b7ee2d/docs/cli-v1.md)
+[engine CLI v1](https://github.com/timfewi/sanguis-engine/blob/8902c49533b8faa894a311d3dc7e90c2dd3a06f5/docs/cli-v1.md)
 on trusted inputs. It prepares the unedited tuner once, then compares default
 Blood workers against 2 and 4 on fresh writable forks. Each fork receives
 the same one-file edit, release build, full release tests and output check.
@@ -133,7 +135,22 @@ Inside that console, check the Linux prerequisites and follow
 [Build from clean clones](#build-from-clean-clones) through the offline run.
 Offline is the default even when a connector exists. To opt in, grant this
 Sprite access to OpenRouter under **Connectors** in the organization
-dashboard. Check the intended account with `sprite-env connectors find openrouter`.
+dashboard. Confirm the account there. To check the provider and connection
+without printing connector metadata or sending a model request, use the
+tuner's discovery check:
+
+```sh
+PYTHONPATH="${DEVENV_ROOT:?set the tuner root}/bench" python3 -B - <<'PY'
+from advisor import discover
+
+try:
+    discover(5)
+except (RuntimeError, ValueError):
+    raise SystemExit("OpenRouter connection not verified")
+print("OpenRouter connected")
+PY
+```
+
 Set `MODEL` to the exact catalog ID of a JSON-capable model.
 Both price ceilings default to **zero**. This command permits only a
 zero-priced selection:
@@ -209,16 +226,17 @@ starts a new experiment from the console.
 
 ## Replay and retention
 
-Ordinary tuning works with M1. To test M2 in a **new** private home:
+The supported engine includes the [replay contract](https://github.com/timfewi/sanguis-engine/blob/8902c49533b8faa894a311d3dc7e90c2dd3a06f5/docs/cli-v1.md#checkpoints-and-replay-additive-v1-operations)
+introduced in M2. Check it in a **new** private home with the engine from setup:
 
 ```sh
-devenv shell -- just check-replay --engine "$PWD/../sanguis-engine/build/sanguis"
+python3 -B bench/check_replay.py --engine "$SANGUIS_ENGINE" --output "$RESULTS"
 ```
 
 The check breaks a Blood build, drops the branch and replays the failed run
 by ID. It repairs that private copy, runs the normal tests and output check,
 then replays the build and probe. The replay builds use compact Blood output:
-M2 compares exact log bytes, and normal measurement JSON includes variable
+replay compares exact log bytes, and normal measurement JSON includes variable
 peak memory. Missing replay support or an invalid reply fails the check.
 Neither command collects expired data.
 
@@ -226,12 +244,12 @@ Neither command collects expired data.
 
 After `check-replay` exits, give the next person the printed evidence
 directory and **failed run ID** (`failed_run` in `experiment.json`).
-Before collection, open a fresh `devenv shell` in this checkout on the same
+Before collection, use the same toolchain and `SANGUIS_ENGINE` on the same
 machine with access to that private home. Substitute those two values below.
 The original branch is already gone. Use a fresh branch name each time.
 
 ```sh
-engine="$PWD/../sanguis-engine/build/sanguis"
+engine="${SANGUIS_ENGINE:?set the engine from setup}"
 export SANGUIS_HOME="/absolute/path/to/evidence/engine"
 export BLOOD_OFFLINE=1 BLOOD_DAEMON=0 BLOOD_NO_VERDICT_CACHE=1 LC_ALL=C TZ=UTC
 failed="failed-run-id"
@@ -272,7 +290,7 @@ PY
 
 ### Preview and clean expired data
 
-M2 saves the workspace and private roots before each `exec`. Dropping a
+The engine saves the workspace and private roots before each `exec`. Dropping a
 branch removes its workspace and logs but leaves those inputs replayable
 until collection. Named branches, replays and checkpoints can keep inputs
 referenced. The prepared base `original` is retained too. M1 runs, setup
@@ -280,10 +298,10 @@ and interrupted runs have no replayable inputs. Replay inherits the current
 host environment. Run IDs are in `experiment.json` and `operations.jsonl`.
 
 For an expired, idle experiment, set `run` to its **printed evidence directory**.
-In `devenv shell`, preview the scope first:
+With the same engine, preview the scope first:
 
 ```sh
-engine="$PWD/../sanguis-engine/build/sanguis"
+engine="${SANGUIS_ENGINE:?set the engine from setup}"
 export SANGUIS_HOME="${run:?set run to the evidence directory}/engine"
 "$engine" list --json
 "$engine" gc --dry-run --json
@@ -298,6 +316,70 @@ To also retire the unused base, preview with
 `"$engine" gc --collect --expire original --json`. Active or referenced
 objects cannot be retired. The tuner's copied logs, inputs and reports
 outside `engine/` survive engine collection.
+
+## Optional M3 shared builds
+
+The separate [benchmark](bench/measure_m3.py) uses the
+[M3 recipe contract](https://github.com/timfewi/sanguis-engine/blob/8902c49533b8faa894a311d3dc7e90c2dd3a06f5/docs/cli-v1.md#optional-shared-builds).
+It shares the builder's engine pin. Ordinary tuning stays offline by default
+and never enables build sharing. Start in the tuner root with the `../engine`
+clone from setup.
+Use the **engine's** pinned development shell for its `SANGUIS_BLOOD_V1_PATH`,
+Blood and Clang. In Bash on Linux with a systemd user session:
+
+```sh
+set -euo pipefail
+tuner_root=$PWD
+results=$(mktemp -d "$HOME/scratch/work.XXXXXXXX")
+m3=$(python3 -B bench/build_linux.py --engine-revision)
+git --no-replace-objects -C ../engine archive --prefix=source/ "$m3" | tar -xf - -C "$results"
+cd "$results/source"
+devenv shell -- just build
+install -m 500 build/sanguis "$results/engine"
+expected=$(sha256sum < "$results/engine")
+for scenario in parallel serial controls; do
+  systemd-run --user --scope --quiet -p RuntimeMaxSec=90s -p TimeoutStopSec=3s -- \
+    devenv shell -- python3 -B "$tuner_root/bench/measure_m3.py" \
+      --engine "$results/engine" --engine-sha256 "${expected%% *}" \
+      --case "$scenario" --output "$results"
+done
+```
+
+The absolute executable and expected SHA-256 are required. The driver
+checks the binary before each operation and after cleanup. The digest
+guards against replacement; it cannot establish build provenance.
+Each case uses the tuner's committed `HEAD` with
+`--recipe blood-v1 --package fixtures/tiny --profile release --jobs 1`:
+
+- `parallel`: two overlapping `observe` builds, then two concurrent
+  `coalesce` preparations in a fresh home. Require two bases, one job,
+  one actual command and one join.
+- `serial`: two observed builds versus a cold `artifact` build and warm
+  hit. Both observation baselines must record a duplicate.
+- `controls`: cold build, hit, forced `verify` matching the original bytes,
+  then `--jobs 2` with a different environment fingerprint, new key and
+  actual build. This case has no baseline or net estimate.
+
+Every base gets its own writable fork. The driver checks source and
+executable bytes, runs the fork's program for exactly `42` plus newline,
+then executes the named uncached native release test separately. Cleanup
+drops the forks, previews collection and removes expired bases and replay
+inputs **only in the new benchmark homes**. Cached payloads can remain.
+
+Keep the printed directory private. `inputs.json` records the revision and
+digests; `result.json` includes the engine's `work` metrics, checks, wall
+times and engine storage before and after cleanup. Raw responses and logs
+stay alongside them. `net_saved_ns` is observed baseline wall time minus
+matched treatment wall time, including per-arm setup, imports, hashing,
+storage, copies, verification, disk scans and cleanup. Common input capture
+and final reporting are outside those arms. Wait and command times overlap;
+never sum them or treat `potential_saved_ns` as measured savings. Allocated
+blocks can count shared extents more than once. Each comparison is one
+local sample, possibly negative.
+
+`--seconds` sets a case-wide budget (1–80, default 80). A timeout, missing
+join, failed check or incomplete cleanup exits nonzero with `incomplete`
+and no net figure. Partial evidence and interrupted state may remain.
 
 ## Local baseline
 
