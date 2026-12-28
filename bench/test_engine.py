@@ -136,6 +136,16 @@ class ConfirmationTests(unittest.TestCase):
         self.assertEqual(result["recommended_jobs"], 2)
         self.assertEqual([jobs for _, jobs in self.order], [None, 2, None, 4, 2, None, None, 2, 2, None])
 
+    def test_exploratory_confirmation_distinguishes_ratios_that_round_to_the_same_float(self):
+        times = iter((10_000_000_001, 10_000_000_000, 10_000_000_000, 9_999_999_999))
+
+        def trial(phase, jobs):
+            build = next(times) if phase == "search" else (100 if jobs is None else 95)
+            return dict(verified=True, phase=phase, jobs=jobs, build_ns=build, test_ns=20)
+
+        result = search_and_confirm(trial)
+        self.assertEqual((result["finalist_jobs"], result["recommended_jobs"]), (4, 4))
+
     def test_one_regression_retains_default(self):
         for change in ({"build_ns": 99}, {"test_ns": 120}):
             result = self.simulate({("confirm-3", 2): change})

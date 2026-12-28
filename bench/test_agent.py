@@ -45,6 +45,7 @@ class AgentTests(unittest.TestCase):
             "status": "incomplete", "error": PRIVATE,
         }
         self.advisor = Advisor(MODEL, self.report, time.monotonic() + 80)
+        self.timings = {None: (100, 20), 2: (90, 20), 4: (120, 20)}
         self.discovery = self.enterContext(patch("advisor.subprocess.run"))
         self.discovery.return_value.stdout = discovery()
         self.http = self.enterContext(patch("advisor.http.client.HTTPConnection"))
@@ -55,8 +56,9 @@ class AgentTests(unittest.TestCase):
         client.getresponse.side_effect = lambda: self.catalog if client.request.call_args.args[0] == "GET" else self.response
 
     def trial(self, phase, jobs):
+        build, test = self.timings[jobs]
         sample = {"jobs": jobs, "verified": True, "phase": phase, "build_id": PRIVATE,
-                  "build_ns": {None: 100, 2: 90, 4: 120}[jobs], "test_ns": 20}
+                  "build_ns": build, "test_ns": test}
         self.report["samples"].append(sample)
         return sample
 
@@ -68,6 +70,21 @@ class AgentTests(unittest.TestCase):
         search_and_confirm(self.trial)
         self.discovery.assert_not_called()
         self.http.assert_not_called()
+
+    def test_default_and_reversed_advisor_search_prefer_the_passing_cycle(self):
+        self.timings = {None: (1000, 200), 2: (700, 900), 4: (850, 200)}
+        offline = search_and_confirm(self.trial)
+        self.assertEqual(offline["recommended_jobs"], 4)
+        self.assertEqual([s["jobs"] for s in self.report["samples"]], [None, 2, None, 4, 4, None, None, 4, 4, None])
+        self.report["samples"].clear()
+        self.guide("try_4", "try_2", "confirm")
+        self.assertEqual(self.report["recommended_jobs"], 4)
+        self.assertEqual([s["jobs"] for s in self.report["samples"]], [None, 4, None, 2, 4, None, None, 4, 4, None])
+
+    def test_equal_eligible_ratios_keep_the_first_advisor_choice(self):
+        self.timings = {None: (100, 20), 2: (95, 20), 4: (95, 25)}
+        self.guide("try_4", "try_2", "confirm")
+        self.assertEqual(self.report["recommended_jobs"], 4)
 
     def test_feedback_uses_only_the_discovered_gateway_and_verified_measurements(self):
         self.discovery.return_value.stdout = discovery(gateway_base_url=URL + "/", usage_snippet={"hint": PRIVATE})

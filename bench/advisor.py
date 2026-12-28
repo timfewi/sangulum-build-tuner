@@ -19,6 +19,11 @@ MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.:-]{
 GATEWAY = re.compile(r"http://sprite\.internal(/v1/gateway/openrouter/[A-Za-z0-9_-][A-Za-z0-9._-]*)/?")
 MODELS = "/v1/models"
 CHAT = "/v1/chat/completions"
+CONFIRM_RULE = (
+    "Pass: cut build time by at least 5% vs paired control without increasing build+test time. "
+    "confirm picks the lowest exact candidate/control build ratio among passing pairs, "
+    "or all pairs if none pass. Ties favor first tried. All 3 new pairs must pass. stop keeps defaults."
+)
 
 
 def decode(raw, limit=MAX_REPLY):
@@ -219,11 +224,10 @@ class Advisor:
         }
         messages = [
             {"role": "system", "content": (
-                'Select exactly one allowed action. Return only {"action":"VALUE"}. '
-                "Reduce repeatable incremental release build time without increasing build plus test time. "
+                'Choose one allowed step. Return only {"action":"VALUE"} and wait for measured feedback. '
+                "Minimize incremental release build time. "
                 "All samples verified. Null workers means default. try_N tests N workers against default. "
-                "Prefer testing both alternatives. confirm checks the best measured build ratio in three "
-                "fresh pairs, requiring a 5% build improvement in each. stop keeps the default."
+                f"Prefer testing both alternatives. {CONFIRM_RULE}"
             )},
             {"role": "user", "content": json.dumps(state)},
         ]

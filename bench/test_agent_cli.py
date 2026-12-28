@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import agent
+import baseline
 from engine import ROOTS
 from pi_host import Bridge, compact, native_call
 from prepare import PACKAGE_DIR, PROGRAM, commands
@@ -27,9 +28,13 @@ MODULES = os.getenv("SANGUIS_TEST_PI_MODULES")
 CATALOG = ENTRY | {"supported_parameters": ["max_tokens", "tools", "tool_choice"]}
 
 
-def reply(name, index=1):
-    call = dict(type="function", id=f"call_{index}", function=dict(name=name, arguments="{}"))
-    message = dict(role="assistant", content=None, tool_calls=[call])
+def tool_call(action, index):
+    return dict(type="function", id=f"call_{index}",
+                function=dict(name="choose_step", arguments=compact({"action": action})))
+
+
+def reply(action, index=1):
+    message = dict(role="assistant", content=None, tool_calls=[tool_call(action, index)])
     return dict(model=MODEL, choices=[dict(finish_reason="tool_calls", message=message)],
                 usage=dict(prompt_tokens=125, completion_tokens=12, cost=0), id=PRIVATE)
 
@@ -37,8 +42,9 @@ def reply(name, index=1):
 class ScriptedEngine:
     """Only the CLI boundary is synthetic; edit, oracle, accounting and cleanup run on files."""
 
-    def __init__(self, directory, deadline, fault):
+    def __init__(self, directory, deadline, fault, search_ms):
         self.directory, self.cleanup_deadline, self.fault = directory, deadline, fault
+        self.search_ms = {f"trial-{i:02}": pair for i, pair in enumerate(search_ms, 1)}
         self.objects, self.pending, self.steps = {}, {}, []
         self.elapsed_ms = 0
 
@@ -100,19 +106,15 @@ class ScriptedEngine:
             self.output = json.dumps(suite() | {"cached": int(cached)})
         else:
             self.output = WORKLOAD.original if self.fault == "probe" else WORKLOAD.edited
+        if name in self.search_ms and phase in ("build", "test"):
+            build, test = self.search_ms[name]
+            ms = build if phase == "build" else test
         self.last_usage = dict(user_s=0.125, system_s=0.125, peak_rss_kib=8192)
         if self.fault == "timeout":
             time.sleep(ms / 1000)
         else:
             self.elapsed_ms += ms
         return dict(run=dict(duration_ns=ms * 1_000_000, run_id=PRIVATE))
-
-
-@contextlib.contextmanager
-def scripted_runtime(directory, modules, advisor):
-    bridge = Bridge([], advisor, "")
-    with patch.object(bridge, "start"), patch.object(bridge, "exchange"):
-        yield bridge
 
 
 class AgentTests(unittest.TestCase):
@@ -126,6 +128,13 @@ class AgentTests(unittest.TestCase):
         self.client = self.http.return_value
         self.client.getresponse.side_effect = self.response
         self.entry, self.posts, self.fault = CATALOG, [], None
+        self.search_ms = ()
+
+    @contextlib.contextmanager
+    def scripted_runtime(self, directory, modules, advisor):
+        bridge = Bridge([], advisor, "")
+        with patch.object(bridge, "start"), patch.object(bridge, "exchange") as self.exchange:
+            yield bridge
 
     def experiment(self, directory, path, deadline, report):
         report["machine"] = [4, 1024, 4096]
@@ -133,7 +142,7 @@ class AgentTests(unittest.TestCase):
         edited = directory / "edited"
         WORKLOAD.snapshot(edited)
         WORKLOAD.edit(edited)
-        self.engine = ScriptedEngine(directory, deadline, self.fault)
+        self.engine = ScriptedEngine(directory, deadline, self.fault, self.search_ms)
         return SelfBuild(self.engine, dict(files_sha256=files, edited_sha256=digest(edited / MAIN)), report)
 
     def response(self):
@@ -151,10 +160,10 @@ class AgentTests(unittest.TestCase):
             if callable(choice):
                 choice = choice(self.posts[-1])
             data = reply(choice, len(self.posts)) if isinstance(choice, str) else choice
-            response.read.return_value = compact(data).encode()
+            response.read.return_value = data if isinstance(data, bytes) else compact(data).encode()
         return response
 
-    def invoke(self, *script, offline=False, real=False, seconds=75, human=False):
+    def invoke(self, *script, offline=False, real=False, seconds=75, human=False, cap=None):
         self.script = list(script)
         self.admit.reset_mock()
         self.posts.clear()
@@ -164,8 +173,10 @@ class AgentTests(unittest.TestCase):
         if not human:
             args.append("--json")
         args.extend(["--offline"] if offline else ["--sprite-model", MODEL, "--pi-modules", MODULES or "/missing"])
+        if cap is not None:
+            args.extend(["--max-prompt-usd-per-token", cap, "--max-completion-usd-per-token", cap])
         out, err = io.StringIO(), io.StringIO()
-        runtime = contextlib.nullcontext() if real else patch("agent.runtime", side_effect=scripted_runtime)
+        runtime = contextlib.nullcontext() if real else patch("agent.runtime", side_effect=self.scripted_runtime)
         def clock():
             return time.monotonic() + (self.engine.elapsed_ms / 1000 if self.engine else 0)
 
@@ -191,6 +202,15 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(candidate, [2, 122, 30, 750, 8, 1])
         return "try_fresh" if candidate[1] > control[1] else "try_4"
 
+    def check_history(self, turn, key, arguments):
+        messages = self.posts[turn]["messages"]
+        self.assertEqual(messages[:-2], self.posts[turn - 1]["messages"])
+        assistant, feedback = messages[-2:]
+        function = dict(name="choose_step", arguments=arguments)
+        call = dict(type="function", id=key, function=function)
+        self.assertEqual(assistant, dict(role="assistant", content=None, tool_calls=[call]))
+        self.assertEqual((feedback["role"], feedback["tool_call_id"]), ("tool", key))
+
     def test_regression_switch_and_three_new_pairs(self):
         data = self.invoke("try_2", self.switch, "confirm")
         self.assertEqual((data["status"], data["recommendation"]), ("confirmed", "try_fresh"))
@@ -199,6 +219,8 @@ class AgentTests(unittest.TestCase):
         default, fresh = (False, None), (True, None)
         self.assertEqual(builds, [default, (False, 2), default, fresh, fresh, default, default, fresh, fresh, default])
         self.assertFalse(list(self.run_dir.glob("trial-*")))
+        self.check_history(1, "call_1", '{"action":"try_2"}')
+        self.check_history(2, "call_2", '{"action":"try_fresh"}')
         for i, request in enumerate(self.posts):
             self.assertEqual(request["model"], MODEL)
             self.assertEqual(request["tool_choice"], "required")
@@ -208,9 +230,14 @@ class AgentTests(unittest.TestCase):
             self.assertNotIn("response_format", request)
             self.assertEqual(request["provider"], dict(require_parameters=True, allow_fallbacks=False,
                              max_price=dict(prompt=0, completion=0, request=0)))
-            names = [tool["function"]["name"] for tool in request["tools"]]
-            self.assertEqual(names, [["try_2", "try_4", "try_fresh"], ["try_4", "try_fresh", "confirm", "stop"],
-                                     ["confirm", "stop"]][i])
+            names = [["try_2", "try_4", "try_fresh"], ["try_4", "try_fresh", "confirm", "stop"],
+                     ["confirm", "stop"]][i]
+            tool, = request["tools"]
+            self.assertEqual((tool["type"], tool["function"]["name"]), ("function", "choose_step"))
+            self.assertEqual(tool["function"]["parameters"], {
+                "type": "object", "required": ["action"], "additionalProperties": False,
+                "properties": {"action": {"type": "string", "enum": names}},
+            })
             self.assertEqual(len(request["messages"]), 2 + i * 2)
             value = json.loads(request["messages"][-1]["content"])
             self.assertEqual(set(value), {"objective", "allowed", "samples", "left", "machine", "hint"})
@@ -225,6 +252,32 @@ class AgentTests(unittest.TestCase):
         self.assertIsNone(data["recommendation"])
         self.assertIn("keep the prepared cache and default workers", self.stdout)
         self.assertNotIn("Confirmation (", self.stdout)
+
+    def test_passing_cycle_beats_faster_build_in_either_order_and_offline(self):
+        control, two, four = (1000, 200), (700, 900), (850, 200)
+        for offline, order in ((True, (2, 4)), (False, (2, 4)), (False, (4, 2))):
+            with self.subTest(offline=offline, order=order):
+                first, second = (two, four) if order[0] == 2 else (four, two)
+                self.search_ms = (control, first, control, second)
+                data = self.invoke(*(f"try_{n}" for n in order), "confirm", offline=offline)
+                self.assertEqual((data["finalist"], data["recommendation"]), ("try_4", "try_4"))
+                self.assertEqual(data["model_calls"], 0 if offline else 3)
+                samples = self.ledger["samples"]
+                self.assertEqual([s["jobs"] for s in samples], [None, order[0], None, order[1],
+                                                               4, None, None, 4, 4, None])
+                self.assertEqual([samples[i]["meets_target"] for i in (1, 3)], [n == 4 for n in order])
+
+    def test_exact_threshold_tie_keeps_first_candidate_with_its_own_control(self):
+        self.search_ms = ((1000, 200), (950, 250), (2000, 400), (1900, 500))
+        data = self.invoke("try_fresh", "try_4", "confirm")
+        self.assertEqual(data["recommendation"], "try_fresh")
+        self.assertTrue(all(self.ledger["samples"][i]["meets_target"] for i in (1, 3)))
+
+    def test_no_eligible_pair_still_explores_best_ratio_without_a_free_pass(self):
+        self.search_ms = ((1000, 200), (700, 900), (1000, 200), (960, 200))
+        data = self.invoke("try_2", "try_4", "confirm")
+        self.assertEqual((data["finalist"], data["status"], data["trials_left"]), ("try_2", "inconclusive", 0))
+        self.assertIsNone(data["recommendation"])
 
     def test_chronological_verified_trials_and_confirmation_outcomes(self):
         data = self.invoke("try_2", self.switch, "confirm", human=True)
@@ -374,10 +427,56 @@ class AgentTests(unittest.TestCase):
         self.assertEqual([e["action"] for e in data["timeline"] if "action" in e], ["try_4"])
         self.assertEqual(self.ledger["failure"], "duplicate_tool_id")
 
+    def test_two_calls_after_fresh_charge_the_attempt_without_dispatch_or_retry(self):
+        first, second = reply("try_fresh"), reply("try_2", 2)
+        first["usage"]["cost"] = 0.001
+        second["usage"]["cost"] = 0.002
+        second["choices"][0]["message"]["tool_calls"].append(tool_call("try_4", 3))
+        data = self.invoke(first, second, cap="0.001")
+        self.assertEqual((data["status"], data["stage"], self.ledger["failure"]),
+                         ("incomplete", "model", "invalid_tool_count"))
+        self.assertEqual((len(self.posts), data["model_calls"], data["failed_calls"], data["calls_left"]),
+                         (2, 2, 1, 1))
+        self.assertEqual(data["model_usage"], [first["usage"], second["usage"]])
+        self.assertEqual(data["cost_usd"], 0.003)
+        self.assertEqual((data["verified_trials"], data["failed_trials"], data["trials_left"]), (2, 0, 8))
+        self.assertEqual([e.get("action", e.get("strategy")) for e in data["timeline"]],
+                         ["control", "try_fresh", "try_fresh"])
+        self.assertEqual([c.args[0]["op"] for c in self.exchange.call_args_list], ["begin", "choice", "observed"])
+        self.assertEqual(len(self.engine.steps), 6)
+        self.assertIsNone(data["recommendation"])
+        self.assertIsNone(data["finalist"])
+        self.assertNotIn("invalid_tool_count", self.stdout + self.stderr)
+
+    def test_invalid_decisions_are_charged_and_redacted_before_pi_dispatch(self):
+        marker = "untrusted-value"
+        for field, value, code in (
+            ("name", "try_2", "invalid_action"),
+            ("name", marker, "invalid_action"),
+            ("arguments", compact({"action": marker}), "invalid_action"),
+            ("arguments", compact({"action": "try_2", "extra": marker}), "invalid_arguments"),
+            ("arguments", '{"action":"try_4","action":"try_2"}', "invalid_arguments"),
+            ("arguments", r'{"action":"try_2","\u0061ction":"try_2"}', "invalid_arguments"),
+        ):
+            with self.subTest(field=field, value=value):
+                bad = reply("try_2")
+                bad["choices"][0]["message"]["tool_calls"][0]["function"][field] = value
+                bad["usage"]["cost"] = 0.001
+                data = self.invoke(bad, cap="0.001")
+                self.assertEqual((data["status"], self.ledger["failure"]), ("incomplete", code))
+                self.assertEqual((data["model_calls"], data["failed_calls"], data["cost_usd"]), (1, 1, 0.001))
+                self.assertEqual(self.exchange.call_count, 1)
+                self.assertNotIn(marker, self.stdout + self.stderr + compact(self.ledger))
+        raw = compact(reply("try_2")).replace('"id":"call_1"', '"id":"other","id":"call_1"')
+        data = self.invoke(raw.encode())
+        self.assertEqual((data["status"], data["failed_calls"], data["cost_usd"]), ("incomplete", 1, None))
+        self.assertEqual(self.ledger["failure"], "invalid_reply_or_usage")
+        self.assertEqual(self.exchange.call_count, 1)
+
     def test_bad_terminal_exchange_cannot_begin_confirmation(self):
         @contextlib.contextmanager
         def broken(directory, modules, advisor):
-            with scripted_runtime(directory, modules, advisor) as bridge:
+            with self.scripted_runtime(directory, modules, advisor) as bridge:
                 bridge.exchange.side_effect = [None, None, None, ValueError(PRIVATE)]
                 yield bridge
 
@@ -394,6 +493,96 @@ class AgentTests(unittest.TestCase):
             self.assertFalse(list(self.run_dir.rglob("node_modules")))
         self.assertEqual(self.invoke("try_2", "try_2", real=True)["status"], "incomplete")
         self.assertEqual(self.ledger["failure"], "invalid_action")
+
+    @unittest.skipUnless(MODULES, "set SANGUIS_TEST_PI_MODULES for real Pi")
+    def test_optional_sdk_fresh_first_rebuilds_canonical_decision_history(self):
+        first = reply("try_fresh")
+        call = first["choices"][0]["message"]["tool_calls"][0]
+        call.update(id="opaque:step-1", index=0)
+        call["function"]["arguments"] = r'{ "action" : "try_\u0066resh" }'
+        for terminal in ("stop", "confirm"):
+            with self.subTest(terminal=terminal):
+                data = self.invoke(first, "try_4", terminal, real=True)
+                self.assertEqual(data["status"], "confirmed" if terminal == "confirm" else "inconclusive")
+                self.assertEqual(data["recommendation"], "try_fresh" if terminal == "confirm" else None)
+                self.assertEqual([e["action"] for e in data["timeline"] if "action" in e],
+                                 ["try_fresh", "try_4", terminal])
+                self.assertEqual(len(self.posts), 3)
+                self.check_history(1, "opaque:step-1", '{"action":"try_fresh"}')
+                self.check_history(2, "call_2", '{"action":"try_4"}')
+                for i, allowed in enumerate((["try_2", "try_4", "confirm", "stop"], ["confirm", "stop"]), 1):
+                    request = self.posts[i]
+                    value = json.loads(request["messages"][-1]["content"])
+                    self.assertEqual(value["allowed"], allowed)
+                    self.assertEqual(value["samples"][-1][0], (1, 4)[i - 1])
+                    tool, = request["tools"]
+                    self.assertEqual(tool["function"]["parameters"]["properties"]["action"]["enum"], allowed)
+                self.assertNotIn("opaque:step-1", self.stdout + self.stderr + compact(self.ledger))
+
+
+class CgroupTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.directory / "cgroup"
+        self.membership = self.directory / "membership"
+        paths = {"/sys/fs/cgroup": self.root, "/proc/self/cgroup": self.membership,
+                 "/proc/cpuinfo": self.directory / "cpuinfo"}
+        paths["/proc/cpuinfo"].write_text("model name: synthetic\n")
+        self.enterContext(patch("baseline.Path", side_effect=lambda name: paths.get(name, Path(name))))
+        self.enterContext(patch("baseline.output", return_value="{}"))
+        self.enterContext(patch.dict(os.environ, BLOOD_CC="cc"))
+        self.enterContext(patch("baseline.os.sched_getaffinity", return_value=set(range(8))))
+        sizes = {"SC_PHYS_PAGES": 1 << 21, "SC_PAGE_SIZE": 4096}
+        self.enterContext(patch("baseline.os.sysconf", side_effect=sizes.__getitem__))
+        self.enterContext(patch("self_build.shutil.disk_usage", return_value=Mock(free=3000 << 20)))
+
+    def group(self, name, limits):
+        path = self.root / name
+        path.mkdir(parents=True, exist_ok=True)
+        for key, value in limits.items():
+            (path / key).write_text(value + "\n")
+
+    def check(self, membership, expected, effective):
+        self.membership.write_text(membership)
+        host = baseline.host(self.directory)
+        self.assertEqual(host["cgroup_limits"], expected)
+        self.assertEqual(estimates(host, self.directory)[:2], effective)
+
+    def test_root_alone_and_above_unlimited_child(self):
+        root = {"cpu.max": "100000 100000", "memory.max": "536870912"}
+        child = {"cpu.max": "max 100000", "memory.max": "max"}
+        self.group("", root)
+        self.group("worker", child)
+        self.check("0::/\n", [root], [1, 512])
+        self.check("0::/worker\n", [root, child], [1, 512])
+
+    def test_nested_limits_deduplicate_groups_not_equal_values(self):
+        root = {"cpu.max": "600000 100000", "memory.max": "max"}
+        parent = {"cpu.max": "max 100000", "memory.max": str(1024 << 20), "pids.max": "128"}
+        child = {"cpu.max": "200000 100000", "memory.max": str(2048 << 20)}
+        self.group("", root)
+        self.group("a", parent)
+        self.group("a/b", parent)
+        self.group("a/b/c", child)
+        self.check("0::/a/b/c\n0::/a\n0::/a/b/c\n", [root, parent, parent, child], [2, 1024])
+
+    def test_missing_controls_do_not_invent_limits(self):
+        self.group("worker", {})
+        self.check("0::/worker\n", [{}, {}], [8, 8192])
+        self.check("1:cpu:/worker\n", [], [8, 8192])
+
+    def test_membership_and_control_cannot_escape_the_mount(self):
+        self.group("", {})
+        (self.directory / "memory.max").write_text("1")
+        (self.root / "escape").symlink_to(self.directory)
+        for line in ("0::/../", f"0::/{self.directory}", "0::/escape"):
+            self.membership.write_text(line)
+            with self.subTest(line=line), self.assertRaises((ValueError, OSError)):
+                baseline.host(self.directory)
+        (self.root / "memory.max").symlink_to(self.directory / "memory.max")
+        self.membership.write_text("0::/")
+        with self.assertRaises(OSError):
+            baseline.host(self.directory)
 
 
 class GuardTests(unittest.TestCase):
@@ -412,7 +601,7 @@ class GuardTests(unittest.TestCase):
             with self.assertRaises(TypeError):
                 trial_commands(2, argv=["other"])
 
-    def test_forged_decisions_and_nonempty_arguments(self):
+    def test_forged_decisions_and_malformed_action_arguments(self):
         good = reply("try_2")
         msg = good["choices"][0]["message"]
         call = msg["tool_calls"][0]
@@ -420,11 +609,20 @@ class GuardTests(unittest.TestCase):
         for change in (dict(content="stop"), dict(reasoning=PRIVATE), dict(extra=PRIVATE),
                        dict(tool_calls=[call, call]), dict(tool_calls=[call | {"extra": PRIVATE}]),
                        dict(tool_calls=[]), dict(tool_calls=[call | {"id": "../x"}]),
-                       dict(tool_calls=[call | {"function": fn | {"arguments": '{"path":"x"}'}}]),
+                       dict(tool_calls=[call | {"id": ""}]), dict(tool_calls=[call | {"index": True}]),
+                       dict(tool_calls=[call | {"function": fn | {"name": "try_2", "arguments": "{}"}}]),
                        dict(tool_calls=[call | {"function": fn | {"command": PRIVATE}}])):
             bad = good | {"choices": [good["choices"][0] | {"message": msg | change}]}
             with self.assertRaises(ValueError):
                 native_call(bad, MODEL, ["try_2"])
+        for arguments in (None, {}, "{}", "[]", "null", '{"path":"x"}', '{"action":true}', '{"action":2}',
+                          '{"action":["try_2"]}', '{"action":NaN}', '{"action":"try_2"} trailing',
+                          '{"action":"try_4"}', '{"action":"try_2"}'.ljust(65)):
+            fn["arguments"] = arguments
+            with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                native_call(good, MODEL, ["try_2"])
+        fn["arguments"] = '{"action":"try_2"}'.ljust(64)
+        self.assertEqual(native_call(good, MODEL, ["try_2"]), ("try_2", "call_1"))
 
     def test_exact_projection_and_terminal_bytes(self):
         bridge = Bridge([], Mock(deadline=time.monotonic() + 5), "")

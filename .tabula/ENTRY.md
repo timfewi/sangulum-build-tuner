@@ -26,14 +26,15 @@ Only [TinyCC traces](engine.md#tinycc-backend-traces) offer VM backends.
 
 ## Self-build agent
 
-The [agent](../bench/agent.py) requires an explicit mode. Both share
+Both explicit [agent](../bench/agent.py) modes share
 [clean HEAD admission and CLI metrics](../bench/self_build.py), the
 [experiment and confirmation rule](../bench/tune.py), ten trials and
-75 seconds including evidence. Fresh forks an unbuilt import with empty
-roots. Offline tries 2 then 4. Model mode uses the [Pi host](../bench/pi_host.py)
-and [sequential SDK adapter](../bench/pi_agent.mjs). Verify each projected
-turn and terminal exit; only the host measures and decides. Trial verification
-and pair outcomes are distinct. Failure codes stay private. See
+75 seconds including evidence. [Host estimates](../bench/baseline.py) use
+each visible v2 cgroup once, mount root to leaf. Fresh forks an unbuilt
+import. Offline tries 2 then 4. The [Pi host](../bench/pi_host.py) requires
+one `choose_step` call with one current `action` and a unique ID. Rebuild
+history from that enum and ID. Check each [Pi tool projection](../bench/pi_agent.mjs)
+and exit. Verification differs from pair outcome. Failure codes stay private. See
 [setup](../README.md#run-the-agent) and [mock tests](../bench/test_agent_cli.py).
 
 ## Engine comparison
@@ -56,12 +57,11 @@ Setup and trials share literal argv. Trials enter `tuner-input` with GNU
 `env -C` and build and probe `./program`. Only the client uses the reported
 workspace path to verify the binary. No branch path rewriting is required.
 
-By default the [runner](../bench/tune.py) pairs default and 2, then default and 4,
-selecting the smallest paired build-time ratio. Only the build gets a worker
-override. Three fresh pairs alternate order. Each must reduce build duration
-by at least 5% without increasing combined build and test duration. Otherwise
-keep the default. [Contract and decision tests](../bench/test_engine.py)
-cover invalid responses, stale history, incomplete trials and regressions.
+By default the [runner](../bench/tune.py) pairs controls with 2 then 4 build workers.
+Both commands rank passing pairs first, then exact build ratio, then trial
+order. Even if none pass, confirm the best ratio when requested. All three
+new alternating pairs must cut build time by at least 5% without increasing
+build plus test time. See [decision tests](../bench/test_engine.py).
 
 `runner_lost` and `worker_lost` are engine errors. An interrupted run
 has no exit code or replay record. A supervised exit 137 is a completed

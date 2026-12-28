@@ -122,10 +122,20 @@ native tools, required tool choice and `max_tokens`. Both per-token caps
 default to zero. To override them supply both `--max-prompt-usd-per-token`
 and `--max-completion-usd-per-token`. Requests use one model, required
 parameters and reasoning effort `none`. There are no retries or fallback.
-Only one allowed, argument-free tool call is accepted per turn. The model
-receives a fixed legend, available tools, numeric estimates, remaining
-budgets and verified measurements. It cannot supply commands, files,
-source, a provider, a verdict or instructions for another turn.
+
+Each turn exposes one required function, `choose_step`, with one required
+string argument, `action`. Its enum lists only the current choices. For
+example, `{"action":"try_fresh"}` requests one experiment. The model must
+wait for measured feedback before choosing again. It receives a fixed
+legend, numeric estimates, remaining budgets and verified measurements.
+
+The host rejects multiple calls, reused IDs, duplicate or extra arguments,
+stale choices and response text before dispatching a Pi tool. An invalid
+reply ends the run as `incomplete`; the attempt and any readable usage
+still count. Pi runs a separate local tool for each action. The host
+rebuilds the `choose_step` history from the validated action and call ID,
+then links the measurements to that ID. Only local code supplies commands
+and decides the verdict.
 
 1. Verify the committed inputs against `HEAD`, build and check the original,
    then measure a prepared default control on a new fork.
@@ -137,10 +147,12 @@ source, a provider, a verdict or instructions for another turn.
 3. After seeing the result, the model can stop, request confirmation or
    try one different strategy with a new control. After two candidates
    it must stop or confirm. Offline always tries 2, then 4, then confirms.
-4. On confirmation, the lowest measured candidate/control build ratio
-   advances. Three new pairs alternate order. **Every pair** must cut build
-   time by at least 5% without increasing build plus test time. The host
-   uses original nanoseconds, not rounded model feedback.
+4. On confirmation, prefer candidates that cut build time by at least 5%
+   without increasing build plus test time against their own control. Among
+   those candidates (or all candidates if none qualify), the lowest exact
+   candidate/control build-time ratio advances. Ties favor the first tried.
+   The host uses nanoseconds, not rounded model feedback. **All three new
+   pairs**, alternating order, must meet both targets for a recommendation.
 
 Limits: three model attempts of at most 64 completion tokens each, ten
 trials and 75 seconds total (`--seconds 1` through `75`). Setup, inference,
@@ -155,8 +167,10 @@ remaining budgets and reported cost (`null` if unknown). `verified` covers
 the build, tests and probe. A verified candidate can miss `meets_target`
 without counting as a failed attempt. `experiment.json` records a local
 failure code on incomplete runs, never the model reply.
-`machine` estimates CPU slots, RAM and free disk
-in MiB. Per-trial CPU and peak RSS are summed CPU time and maximum RSS
+`machine` estimates CPU slots, RAM in MiB and free disk in MiB. CPU and
+RAM estimates account for visible cgroup v2 limits from the mount root
+through the current group, including limits above an unlimited child.
+Per-trial CPU and peak RSS are summed CPU time and maximum RSS
 from the three waited engine CLI commands. Disk counts allocated workspace
 and private root blocks before drop; shared extents may count repeatedly.
 These are observations, not enforced resource limits. Only `result.json`
@@ -166,7 +180,7 @@ inputs, logs, bases and replay data. Interrupted work can remain there.
 To reproduce the scripted regression, strategy switch and rejection cases
 locally, run the following from the tuner root. The gateway and build
 results are synthetic. Set `SANGUIS_TEST_PI_MODULES` to the external
-modules directory to include the real Pi transport test.
+modules directory to include the real Pi transport tests.
 
 ```sh
 python3 -B -m unittest discover -s bench -p test_agent_cli.py -v
@@ -194,9 +208,11 @@ must run uncached. Only the build gets `BLOOD_JOBS`; each trial inherits
 the prepared cache in its own private roots. This measures a repeated edit,
 not a clean or no-op build, and does not assume copied caches give hits.
 
-The smallest paired build-time ratio advances. In **each** of three fresh
-pairs, alternating order, the finalist must cut build time by at least 5%
-without increasing build plus test time. Otherwise keep the default.
+As with the [agent](#run-the-agent), search pairs that cut build time by
+at least 5% without increasing build plus test time rank first. The lowest
+exact build-time ratio breaks ties within each group, then trial order.
+If none qualify, confirmation still tests the best ratio. **Each** of three
+new alternating pairs must meet both targets. Otherwise keep the default.
 Incomplete runs exit nonzero without a recommendation. Limits: ten serial
 trials and `--seconds 1` through `--seconds 80` (default 80), including
 setup, discovery, model calls, verification and drops. Final report writing
@@ -302,9 +318,9 @@ After the default trial, the model can return `{"action":"try_2"}`,
 After a pair, `{"action":"confirm"}` is also allowed. Only that single
 field is accepted. A fixed prompt supplies the allowed choices, remaining
 budgets and verified worker/build/test measurements after each search pair.
-`stop` keeps defaults; `confirm` always uses
-the local three-pair rule. Missing access, invalid decisions and request
-failures end the run as incomplete. To exercise simulated responses locally:
+`stop` keeps defaults; `confirm` uses the [agent's ranking and three-pair
+rule](#run-the-agent). Missing access, invalid decisions and request failures
+end the run as incomplete. To exercise simulated responses locally:
 
 ```sh
 python3 -B -m unittest discover -s bench -p test_agent.py -v

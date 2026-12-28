@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+from fractions import Fraction
 import json
 import os
 import shutil
@@ -48,6 +49,12 @@ def meets_target(control, candidate):
     return build and cycle
 
 
+def rank_candidate(control, candidate):
+    """Prefer passing pairs, then the lowest exact build ratio even if none passed."""
+    candidate["meets_target"] = meets_target(control, candidate)
+    return not candidate["meets_target"], Fraction(candidate["build_ns"], control["build_ns"])
+
+
 def confirm(checked, finalist):
     results = []
     for index in range(ROUNDS):
@@ -71,11 +78,11 @@ def search_and_confirm(trial, advisor=None):
         measurements.append({k: sample[k] for k in ("jobs", "build_ns", "test_ns")})
         return sample
 
-    ratios = {}
+    ranks = {}
     remaining = {f"try_{jobs}": jobs for jobs in ALTERNATIVES}
     control = checked("search", None)
     while True:
-        allowed = [*remaining, *(["confirm"] if ratios else []), "stop"]
+        allowed = [*remaining, *(["confirm"] if ranks else []), "stop"]
         action = (advisor.choose(allowed, measurements, MAX_TRIALS - len(measurements))
                   if advisor else allowed[0])
         require(action in allowed, "Invalid search action")
@@ -84,12 +91,11 @@ def search_and_confirm(trial, advisor=None):
         if action == "confirm":
             break
         jobs = remaining.pop(action)
-        if ratios:
+        if ranks:
             control = checked("search", None)
         candidate = checked("search", jobs)
-        candidate["meets_target"] = meets_target(control, candidate)
-        ratios[jobs] = candidate["build_ns"] / control["build_ns"]
-    finalist = min(ratios, key=ratios.get)
+        ranks[jobs] = rank_candidate(control, candidate)
+    finalist = min(ranks, key=ranks.get)
     confirmed = confirm(checked, finalist)
     return {
         "status": "confirmed" if confirmed else "inconclusive",

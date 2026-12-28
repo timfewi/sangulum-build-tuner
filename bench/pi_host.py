@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from advisor import Advisor, MAX_TOKENS, decode
+from advisor import Advisor, CONFIRM_RULE, MAX_TOKENS, decode
 from baseline import executable
 from engine import integer, require
 from workload import ROOT, digest
@@ -24,20 +24,15 @@ SDK = {
     "pi-agent-core": "4a551a8b128525e90f3da827f5c459a6f6ba39796c63b2ba73d0f0bfb7be9e72",
     "pi-ai": "25554deede6f6a5955a008b81c95a1b0ed13ba10bebb1cd5790869eb39d80374",
 }
+STEP = "choose_step"
 LEGEND = (
-    "Call one allowed tool, no text. Minimize incremental release build time. "
+    f"Call {STEP} exactly once with one allowed action. Wait for measured feedback. "
+    "No text, plans or parallel choices. Minimize incremental release build time. "
     "Verified rows: strategy, build/test/CLI CPU ms, peak RSS/disk MiB. "
-    "0 prepared default control; 2/4 prepared workers; 1 fresh cache default workers. "
+    "0 prepared default control; 2/4 try_2/try_4 prepared workers; 1 try_fresh unbuilt cache, default workers. "
     "Machine: CPU slots, RAM/disk MiB. Left: calls, trials, ms. "
-    "Confirm checks best paired ratio in 3 new pairs: >=5% faster build, no slower build+test in each."
+    f"{CONFIRM_RULE}"
 )
-TOOLS = {
-    "try_2": "Test 2 build workers.",
-    "try_4": "Test 4 build workers.",
-    "try_fresh": "Test an unbuilt cache.",
-    "confirm": "Verify the best candidate locally.",
-    "stop": "Keep defaults.",
-}
 
 
 def compact(value):
@@ -82,30 +77,35 @@ def native_call(reply, model, allowed):
            and call.get("type") == "function" and isinstance(call.get("id"), str)
            and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}", call["id"]), "invalid_tool_identity")
     fn = call.get("function")
-    expect(isinstance(fn, dict) and set(fn) == {"name", "arguments"} and fn["name"] in allowed
-           and isinstance(fn["arguments"], str), "invalid_action")
+    expect(isinstance(fn, dict) and set(fn) == {"name", "arguments"} and fn["name"] == STEP, "invalid_action")
+    expect(isinstance(fn["arguments"], str), "invalid_arguments")
     try:
-        require(decode(fn["arguments"], 64) == {}, "Nonempty arguments")
+        args = decode(fn["arguments"], 64)
     except ValueError:
         raise ReplyError("invalid_arguments") from None
-    return fn["name"], call["id"]
+    expect(set(args) == {"action"} and isinstance(args["action"], str), "invalid_arguments")
+    expect(args["action"] in allowed, "invalid_action")
+    return args["action"], call["id"]
 
 
 class NativeAdvisor(Advisor):
     def decide(self, messages, allowed):
         tools = [{"type": "function", "function": {
-            "name": name, "description": TOOLS[name],
-            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-        }} for name in allowed]
+            "name": STEP, "description": "Choose only the next step.",
+            "parameters": {
+                "type": "object", "required": ["action"], "additionalProperties": False,
+                "properties": {"action": {"type": "string", "enum": allowed}},
+            },
+        }}]
         try:
             reply, usage = self.complete(messages, tools=tools, tool_choice="required", reasoning={"effort": "none"})
         except ValueError:
             raise ReplyError("invalid_reply_or_usage") from None
-        name, key = native_call(reply, self.model, allowed)
+        action, key = native_call(reply, self.model, allowed)
         tokens = usage["completion_tokens"]
         expect(usage["cost"] is not None and integer(usage["prompt_tokens"]) and usage["prompt_tokens"] > 0
                and integer(tokens) and 1 <= tokens <= MAX_TOKENS, "missing_usage")
-        return name, key, tokens
+        return action, key, tokens
 
 
 def check_sdk(modules):
@@ -231,6 +231,7 @@ class Bridge:
         except (ValueError, OSError, subprocess.TimeoutExpired):
             raise ReplyError("wrong_terminal_state" if len(replies) == 2 else "wrong_tool_state") from None
         self.events.append(dict(role="assistant", action=action))
+        function = dict(name=STEP, arguments=compact({"action": action}))
         self.messages.append(dict(role="assistant", content=None, tool_calls=[
-            dict(type="function", id=key, function=dict(name=action, arguments="{}"))]))
+            dict(type="function", id=key, function=function)]))
         return action

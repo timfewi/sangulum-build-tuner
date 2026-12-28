@@ -6,7 +6,6 @@ START = time.monotonic()
 
 import argparse
 import contextlib
-from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -19,7 +18,7 @@ from baseline import engine_path
 from engine import ENGINE_REVISION, integer, require
 from pi_host import NativeAdvisor, ReplyError, compact, runtime
 from self_build import MIB, admit
-from tune import MAX_TRIALS, confirm, meets_target, save
+from tune import MAX_TRIALS, confirm, rank_candidate, save
 from workload import ROOT
 
 
@@ -82,7 +81,7 @@ class Search:
     def search(self, bridge):
         report = self.report
         available = [key for key in JOBS if key]
-        ratios = {}
+        ranks = {}
         previous, count = self.report["seconds"] * 1000, 0
         control = self.trial("search", None)
         for turn in range(MAX_CALLS):
@@ -103,13 +102,12 @@ class Search:
             if action == "stop":
                 return None
             if action == "confirm":
-                return min(ratios, key=ratios.get)
+                return min(ranks, key=ranks.get)
             available.remove(action)
             if turn:
                 control = self.trial("search", None)
             candidate = self.trial("search", action)
-            candidate["meets_target"] = meets_target(control, candidate)
-            ratios[action] = Fraction(candidate["build_ns"], control["build_ns"])
+            ranks[action] = rank_candidate(control, candidate)
         raise ValueError("Missing terminal action")
 
 

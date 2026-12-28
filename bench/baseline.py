@@ -1,6 +1,7 @@
 """Serial, local measurements for trusted Blood packages on Linux."""
 
 import argparse
+from contextlib import ExitStack
 import json
 import os
 import platform
@@ -43,22 +44,49 @@ def output(*argv: str) -> str:
     return subprocess.check_output(argv, cwd=ROOT, text=True).strip()
 
 
-def host(directory: Path) -> dict:
-    group = Path("/sys/fs/cgroup")
-    limits = []
+def group_controls(directory: int) -> dict[str, str]:
+    limits = {}
+    for name in ("cpu.max", "memory.max", "pids.max"):
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+        except FileNotFoundError:
+            continue
+        with os.fdopen(fd) as stream:
+            limits[name] = stream.read().strip()
+    return limits
+
+
+def cgroup_limits() -> list[dict[str, str]]:
+    """Read each visible v2 group once, starting at the mount root."""
+    root = Path("/sys/fs/cgroup")
+    groups = {}
     for line in Path("/proc/self/cgroup").read_text().splitlines():
-        if line.startswith("0::/"):
-            for part in Path(line[4:]).parts:
-                group /= part
-                limits.append({
-                    key: (group / key).read_text().strip()
-                    for key in ("cpu.max", "memory.max", "pids.max") if (group / key).exists()
-                })
+        if not line.startswith("0::/"):
+            continue
+        member = Path(line[4:])
+        if member.is_absolute() or ".." in member.parts:
+            raise ValueError("Invalid cgroup membership")
+        with ExitStack() as stack:
+            parent = None
+            for part in (root, *member.parts):
+                try:
+                    parent = os.open(part, os.O_DIRECTORY | os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+                except FileNotFoundError:
+                    break
+                stack.callback(os.close, parent)
+                info = os.fstat(parent)
+                key = info.st_dev, info.st_ino
+                if key not in groups:
+                    groups[key] = group_controls(parent)
+    return list(groups.values())
+
+
+def host(directory: Path) -> dict:
     cpu = Path("/proc/cpuinfo").read_text().splitlines()
     return {
         "kernel": platform.release(), "arch": platform.machine(),
         "cpu": next((s.split(":", 1)[1].strip() for s in cpu if s.startswith("model name")), None),
-        "affinity": sorted(os.sched_getaffinity(0)), "cgroup_limits": limits,
+        "affinity": sorted(os.sched_getaffinity(0)), "cgroup_limits": cgroup_limits(),
         "memory_bytes": os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"),
         "filesystem": output("stat", "-f", "-c", "%T", str(directory)),
         "block_bytes": directory.stat().st_blksize,
