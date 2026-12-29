@@ -136,11 +136,11 @@ Each run is one observation per selected case, not a speed estimate.
 - [Agent instructions](../AGENTS.md): working rules.
 - [Toolchain](../devenv.nix) pins Linux Blood archives by SHA-256, patching only the compiler to preserve `std-store`.
 - [devenv.lock](../devenv.lock) pins nixpkgs for `BLOOD_CC` (Clang).
-- [Doctor](../.project-doctor.py): setup and prerequisite checks.
-- [Pre-commit](../.husky/pre-commit) runs the fast [checks](../.project-checks.json).
-- [Formatter](../.project-format.py): Blood whitespace follows [EditorConfig](../.editorconfig); [Biome](../biome.json) handles supported formats.
+- [Doctor](../.githooks/checks/doctor.py): setup and prerequisite checks.
+- [Pre-commit](../.githooks/pre-commit) runs the fast [checks](../.githooks/checks/config.json).
+- [Formatter](../.githooks/checks/format.py): Blood whitespace follows [EditorConfig](../.editorconfig); [Biome](../biome.json) handles supported formats.
 - [Recipes](../Justfile): `start` runs from source, `test` passes Blood selectors through, `build` writes `build/sangulum`, and `check-replay` exercises replay.
-- [Checks](../.project-checks.json): fast includes Blood check, lint and tests; `just verify` also builds and evaluates both [flake](../flake.nix) formatter targets.
+- [Checks](../.githooks/checks/config.json): fast includes Blood check, lint and tests; `just verify` also builds and evaluates both [flake](../flake.nix) formatter targets.
 
 ## External Cargo benchmark
 
