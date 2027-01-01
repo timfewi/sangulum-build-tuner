@@ -1,16 +1,16 @@
 { inputs, pkgs, ... }:
 let
   system = pkgs.stdenv.hostPlatform.system;
-  version = "0.0.25";
+  version = "0.0.30";
   release =
     {
       x86_64-linux = {
         arch = "x86_64";
-        hash = "sha256-DF6Qh37aKhdFANvgLzezWwxedxp+YJGbPrQstRf9foQ=";
+        hash = "sha256-Y0cJpd89zqC2kirW1IxCbP6SmH8UV8ShPmeKtJFc8as=";
       };
       aarch64-linux = {
         arch = "arm64";
-        hash = "sha256-aKDdCfQ4buijnEEghX4BX8lK+hgwypg0G7eg+ylLIkk=";
+        hash = "sha256-23VckSod5UFSuhy3vrzAz3JmNWQW308p5lDfO66Wo4c=";
       };
     }
     .${system} or (throw "No Blood ${version} release configured for ${system}");

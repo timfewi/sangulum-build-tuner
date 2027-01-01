@@ -32,7 +32,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
         if arg == "agent" || arg == "tune" { return run(arg) }
     }
     let root = cli.root("sangulum", "Sangulum Build Tuner")
-    let versioned = cli.with_version(move root, "sangulum 0.1.0")
+    let versioned = cli.with_version(move root, "sangulum 0.1.1")
     let usage = cli.with_usage_lines(move versioned, ["sangulum [OPTIONS]"])
     let lines: Vec<str> = [
         "Self-build experiments:",
