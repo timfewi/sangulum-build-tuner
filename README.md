@@ -30,7 +30,7 @@ Open the printed `public/index.html` for a read-only comparison. The
 Use Linux with `/proc`, `pidfd_open`, advisory locks, atomic renames and
 several GiB free for replay snapshots. The runner needs Python 3.11+ (standard
 library), Bash, Git, GNU tar, coreutils (including `env -C`), findutils, Blood
-0.0.25 with its matching `std-store`, and `clang` on PATH with a working
+0.0.30 with its matching `std-store`, and `clang` on PATH with a working
 native C linker and libc development files. The locked development shell
 provides Clang 21.1.8. Use the same compiler for both binaries and all trials.
 
@@ -51,9 +51,9 @@ without Nix. In Bash:
 set -eu
 mkdir -p "$HOME/scratch"
 tools=$(mktemp -d "$HOME/scratch/work.XXXXXXXX")
-curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz \
+curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz \
   -o "$tools/blood.tar.gz"
-printf '%s  %s\n' 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 \
+printf '%s  %s\n' 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab \
   "$tools/blood.tar.gz" | sha256sum -c -
 tar -xzf "$tools/blood.tar.gz" -C "$tools"
 export PATH="$tools:$PATH"
@@ -1231,7 +1231,7 @@ results. The baseline records an optional engine path but runs independently.
 ## Development
 
 Use [devenv](https://devenv.sh/) 2.4.0 on Linux (x86-64-v3 or ARM64).
-`devenv shell` supplies [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25),
+`devenv shell` supplies [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30),
 its precompiled standard library and Clang from the locked nixpkgs.
 
 ```sh
@@ -1247,7 +1247,7 @@ sangulum --help
 ```
 
 `just fmt` formats the project; `just fmt-check` checks without writing.
-Blood 0.0.25 has no `blood fmt`, so the project normalizes indentation tabs,
+Blood 0.0.30 has no `blood fmt`, so the project normalizes indentation tabs,
 trailing whitespace and line endings in both packages' manifests and sources.
 
 `just check` runs the fast pre-commit checks, including Blood check, lint and
@@ -1261,5 +1261,5 @@ The project tooling adapted from [repo-scaffold](https://github.com/timfewi/repo
 retains its [MIT license](LICENSE.repo-scaffold).
 
 The [Blood skill](.agents/skills/blood/SKILL.md), examples, and references are
-vendored from [anomalyco/blood at 2b99255](https://github.com/anomalyco/blood/tree/2b99255f1be4559374d97afedc34193628bab921/skills/blood)
+vendored from [anomalyco/blood at c28f090](https://github.com/anomalyco/blood/tree/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309/skills/blood)
 under the [upstream MIT license](.agents/skills/BLOOD-LICENSE.txt).
